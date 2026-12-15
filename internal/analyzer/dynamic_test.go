@@ -6,15 +6,22 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
+var warmNodeOnce sync.Once
+
 func requireNode(t *testing.T) {
 	t.Helper()
-	if _, err := exec.LookPath("node"); err != nil {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
 		t.Skip("node is not on PATH")
 	}
+	warmNodeOnce.Do(func() {
+		_ = exec.Command(nodePath, "-v").Run()
+	})
 }
 
 func TestDynamicInspectionIsNotRunUnlessRequested(t *testing.T) {
