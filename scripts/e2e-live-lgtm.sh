@@ -17,6 +17,17 @@ TMP_ROOT="$(mktemp -d)"
 STACK_DIR="${TMP_ROOT}/stack"
 ARTIFACTS_DIR="${TMP_ROOT}/artifacts"
 APP_PID=""
+CURRENT_APP_LOG=""
+
+kill_tree() {
+  local sig="$1"
+  local pid="$2"
+  local child
+  for child in $(pgrep -P "${pid}" 2>/dev/null || true); do
+    kill_tree "${sig}" "${child}"
+  done
+  kill "-${sig}" "${pid}" 2>/dev/null || true
+}
 
 stop_app() {
   local pid="${1:-}"
@@ -24,8 +35,7 @@ stop_app() {
     return 0
   fi
   if kill -0 "${pid}" 2>/dev/null; then
-    pkill -P "${pid}" 2>/dev/null || true
-    kill "${pid}" 2>/dev/null || true
+    kill_tree TERM "${pid}"
     for _ in $(seq 1 10); do
       if ! kill -0 "${pid}" 2>/dev/null; then
         break
@@ -33,15 +43,19 @@ stop_app() {
       sleep 0.5
     done
     if kill -0 "${pid}" 2>/dev/null; then
-      pkill -9 -P "${pid}" 2>/dev/null || true
-      kill -9 "${pid}" 2>/dev/null || true
+      kill_tree KILL "${pid}"
     fi
   fi
   wait "${pid}" 2>/dev/null || true
 }
 
 cleanup() {
+  local status=$?
   set +e
+  if [[ "${status}" -ne 0 && -n "${CURRENT_APP_LOG}" && -f "${CURRENT_APP_LOG}" ]]; then
+    echo "==> App log (${CURRENT_APP_LOG}):" >&2
+    cat "${CURRENT_APP_LOG}" >&2 || true
+  fi
   stop_app "${APP_PID}"
   APP_PID=""
   if [[ -n "${STACK_DIR}" && -f "${STACK_DIR}/docker-compose.observability.yml" ]]; then
@@ -68,6 +82,18 @@ for fixture in "${FIXTURES[@]}"; do
   FIXTURE_SRC="${REPO_ROOT}/testdata/e2e/${fixture}"
   FIXTURE_DIR="${TMP_ROOT}/fixtures/${fixture}"
   APP_LOG="${TMP_ROOT}/${fixture}.log"
+  CURRENT_APP_LOG="${APP_LOG}"
+
+  case "${fixture}" in
+    node-cjs) APP_PORT=8081 ;;
+    node-esm) APP_PORT=8082 ;;
+    python-flask) APP_PORT=8083 ;;
+    go-nethttp) APP_PORT=8084 ;;
+    *)
+      echo "error: unknown fixture: ${fixture}" >&2
+      exit 1
+      ;;
+  esac
 
   mkdir -p "${FIXTURE_DIR}"
   cp -R "${FIXTURE_SRC}/." "${FIXTURE_DIR}/"
@@ -82,7 +108,7 @@ for fixture in "${FIXTURES[@]}"; do
       (
         cd "${FIXTURE_DIR}"
         exec env \
-          PORT=8080 \
+          PORT="${APP_PORT}" \
           OTEL_SERVICE_NAME="${fixture}" \
           OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4318" \
           OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf" \
@@ -102,7 +128,7 @@ for fixture in "${FIXTURES[@]}"; do
       (
         cd "${FIXTURE_DIR}"
         exec env \
-          PORT=8080 \
+          PORT="${APP_PORT}" \
           OTEL_SERVICE_NAME="${fixture}" \
           OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4318" \
           OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf" \
@@ -120,7 +146,7 @@ for fixture in "${FIXTURES[@]}"; do
       (
         cd "${FIXTURE_DIR}"
         exec env \
-          PORT=8080 \
+          PORT="${APP_PORT}" \
           OTEL_SERVICE_NAME="${fixture}" \
           OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4318" \
           OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf" \
@@ -142,7 +168,7 @@ for fixture in "${FIXTURES[@]}"; do
       cat "${APP_LOG}" >&2 || true
       exit 1
     fi
-    STATUS_CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health || true)"
+    STATUS_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${APP_PORT}/health" || true)"
     if [[ "${STATUS_CODE}" == "200" ]]; then
       READY=1
       break
@@ -151,13 +177,13 @@ for fixture in "${FIXTURES[@]}"; do
   done
 
   if [[ "${READY}" != "1" ]]; then
-    echo "error: ${fixture} failed to return HTTP 200 on http://127.0.0.1:8080/health within 30s" >&2
+    echo "error: ${fixture} failed to return HTTP 200 on http://127.0.0.1:${APP_PORT}/health within 30s" >&2
     cat "${APP_LOG}" >&2 || true
     exit 1
   fi
 
-  "${EXTENT_BIN}" smoke --url http://127.0.0.1:8080/health --service "${fixture}" --requests 5 --json
-  "${EXTENT_BIN}" verify --url http://127.0.0.1:8080/health --service "${fixture}" --grafana http://localhost:3000 "${STACK_DIR}"
+  "${EXTENT_BIN}" smoke --url "http://127.0.0.1:${APP_PORT}/health" --service "${fixture}" --requests 5 --json
+  "${EXTENT_BIN}" verify --url "http://127.0.0.1:${APP_PORT}/health" --service "${fixture}" --grafana http://localhost:3000 "${STACK_DIR}"
   "${EXTENT_BIN}" report --service "${fixture}" --tempo http://localhost:3200 --loki http://localhost:3100 --format html --output "${ARTIFACTS_DIR}/${fixture}-report.html" "${FIXTURE_DIR}"
   "${EXTENT_BIN}" score --service "${fixture}" --tempo http://localhost:3200 --loki http://localhost:3100 --json
 
@@ -168,6 +194,7 @@ for fixture in "${FIXTURES[@]}"; do
 
   stop_app "${APP_PID}"
   APP_PID=""
+  CURRENT_APP_LOG=""
 
   if [[ "${fixture}" != "go-nethttp" ]]; then
     "${EXTENT_BIN}" instrument --undo "${FIXTURE_DIR}"

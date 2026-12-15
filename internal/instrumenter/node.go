@@ -3,6 +3,7 @@ package instrumenter
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -119,10 +120,14 @@ func relBootstrapImport(ep, target string) string {
 		return "./" + target
 	}
 	rel, err := filepath.Rel(dir, ".")
-	if err != nil || rel == "." {
+	if err != nil {
 		return "./" + target
 	}
-	return filepath.ToSlash(rel) + "/" + target
+	cleaned := path.Clean(filepath.ToSlash(rel))
+	if cleaned == "." || cleaned == "" {
+		return "./" + target
+	}
+	return cleaned + "/" + target
 }
 
 func isESMTarget(pkg *jsonObject, ep string) bool {

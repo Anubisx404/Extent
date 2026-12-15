@@ -503,12 +503,8 @@ func detectComposeValues(text, pattern string) []string {
 	return values
 }
 
-// dynamicTimeout bounds each Node process started for --dynamic inspection.
-const dynamicTimeout = 3 * time.Second
+var dynamicTimeout = 10 * time.Second
 
-// dynamicScript loads one entrypoint and prints the routes registered on an
-// Express-style router as a single JSON line. Load failures are written to
-// stderr and exit non-zero so the caller can record them as warnings.
 const dynamicScript = `const path = require('path');
 try {
   const mod = require(path.resolve(process.argv[1]));
@@ -528,8 +524,6 @@ try {
   process.exitCode = 1;
 }`
 
-// dynamicEnv is the only environment handed to the dynamic Node process. The
-// target repository is untrusted, so inherited secrets must not be visible.
 func dynamicEnv() []string {
 	env := []string{"NODE_ENV=extent-analysis"}
 	for _, name := range []string{"PATH", "HOME", "USERPROFILE", "SYSTEMROOT"} {
@@ -568,9 +562,6 @@ func inspectDynamicRoutes(root string, result *Result) {
 	}
 }
 
-// runDynamicEntrypoint executes one entrypoint under Node and returns the
-// routes it registered. A non-empty detail string describes why the entrypoint
-// could not be inspected; it is never a fatal error.
 func runDynamicEntrypoint(root, nodeCmd, ep string) ([]Route, string) {
 	runner := process.Runner{Timeout: dynamicTimeout, MaxOutput: 1 << 20, Dir: root, Env: dynamicEnv(), ReplaceEnv: true}
 	res := runner.Run(context.Background(), nodeCmd, "-e", dynamicScript, filepath.Join(root, ep))
@@ -682,9 +673,6 @@ func isComposeFile(path string) bool {
 	return base == "docker-compose.yml" || base == "docker-compose.yaml" || strings.HasPrefix(base, "docker-compose.") || strings.HasPrefix(base, "compose.")
 }
 
-// detectServiceName prefers the project's own package name over the folder
-// name: package.json name (npm scope stripped), then pyproject [project].name,
-// then the go.mod module path's last element, and finally the folder name.
 func detectServiceName(root string) string {
 	if name := packageJSONName(root); name != "" {
 		return name
@@ -758,7 +746,6 @@ func goModuleName(root string) string {
 		module := strings.Trim(fields[1], `"`)
 		parts := strings.Split(strings.TrimSuffix(module, "/"), "/")
 		last := parts[len(parts)-1]
-		// Major-version suffixes (module example.com/x/v2) name the repo, not the service.
 		if goMajorSuffixRx.MatchString(last) && len(parts) > 1 {
 			last = parts[len(parts)-2]
 		}

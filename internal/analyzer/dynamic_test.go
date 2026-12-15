@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func requireNode(t *testing.T) {
@@ -48,6 +49,9 @@ func TestDynamicCrashBecomesWarning(t *testing.T) {
 
 func TestDynamicTimeoutBecomesWarning(t *testing.T) {
 	requireNode(t)
+	prev := dynamicTimeout
+	dynamicTimeout = 2 * time.Second
+	t.Cleanup(func() { dynamicTimeout = prev })
 	root := t.TempDir()
 	mustWrite(t, filepath.Join(root, "server.js"), `setInterval(() => {}, 1000);`)
 

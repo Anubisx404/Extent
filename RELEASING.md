@@ -22,7 +22,7 @@ git tag -a v1.1.0-rc.1 -m "Extent v1.1.0-rc.1"
 git push origin v1.1.0-rc.1
 ```
 
-The release workflow publishes `v1.1.0-rc.1` as a GitHub pre-release (`prerelease: auto`). Confirm that the release has `checksums.txt`, `checksums.txt.sig`, `checksums.txt.pem`, the archives, and the SBOMs.
+The release workflow publishes `v1.1.0-rc.1` as a GitHub pre-release (`prerelease: auto`). Confirm that the release has `checksums.txt`, `checksums.txt.sigstore.json`, the archives, and the SBOMs.
 
 ## 4. Soak for three days
 
@@ -43,14 +43,13 @@ Confirm that the release is not marked as a pre-release and that the release not
 
 ## 6. Verify the published artifacts
 
-Download `checksums.txt`, `checksums.txt.sig`, `checksums.txt.pem`, and the archive you intend to check.
+Download `checksums.txt`, `checksums.txt.sigstore.json`, and the archive you intend to check.
 
 Verify the checksum signature:
 
 ```sh
 cosign verify-blob \
-  --certificate checksums.txt.pem \
-  --signature checksums.txt.sig \
+  --bundle checksums.txt.sigstore.json \
   --certificate-identity-regexp 'https://github.com/Anubisx404/Extent/.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   checksums.txt
