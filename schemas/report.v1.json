@@ -76,6 +76,12 @@
         "object",
         "null"
       ]
+    },
+    "layers": {
+      "type": [
+        "object",
+        "null"
+      ]
     }
   },
   "required": [

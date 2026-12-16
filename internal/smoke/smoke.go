@@ -63,6 +63,7 @@ type Report struct {
 	StatusDistribution map[int]int   `json:"statusDistribution,omitempty"`
 	Concurrency        int           `json:"concurrency,omitempty"`
 	Latency            *LatencyStats `json:"latency,omitempty"`
+	RawLatenciesMS     []float64     `json:"-"`
 }
 
 type Check struct {
@@ -249,28 +250,45 @@ func Run(config Config) Report {
 		ctx, cancel := context.WithTimeout(context.Background(), config.Duration)
 		defer cancel()
 
-		for w := 0; w < config.Concurrency; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for {
+		if ticker != nil {
+			sem := make(chan struct{}, config.Concurrency)
+			var dispatchWG sync.WaitGroup
+			for {
+				select {
+				case <-ctx.Done():
+					dispatchWG.Wait()
+					goto doneDuration
+				case <-ticker.C:
 					select {
-					case <-ctx.Done():
-						return
+					case sem <- struct{}{}:
+						dispatchWG.Add(1)
+						go func() {
+							defer dispatchWG.Done()
+							defer func() { <-sem }()
+							sendOne()
+						}()
 					default:
 					}
-					if ticker != nil {
+				}
+			}
+		} else {
+			for w := 0; w < config.Concurrency; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for {
 						select {
 						case <-ctx.Done():
 							return
-						case <-ticker.C:
+						default:
 						}
+						sendOne()
 					}
-					sendOne()
-				}
-			}()
+				}()
+			}
+			wg.Wait()
 		}
-		wg.Wait()
+	doneDuration:
 	} else {
 		jobs := make(chan struct{}, config.Requests)
 		for i := 0; i < config.Requests; i++ {
@@ -313,6 +331,7 @@ func Run(config Config) Report {
 			StatusDistribution: statusDist,
 			Concurrency:        config.Concurrency,
 			Latency:            latencyStats,
+			RawLatenciesMS:     samples,
 		}
 	}
 
@@ -366,6 +385,7 @@ func Run(config Config) Report {
 			StatusDistribution: statusDist,
 			Concurrency:        config.Concurrency,
 			Latency:            latencyStats,
+			RawLatenciesMS:     samples,
 		}
 	}
 
@@ -715,5 +735,9 @@ func queryPrometheus(client *http.Client, baseURL, expr string) (float64, error)
 	if !ok {
 		return 0, nil
 	}
-	return strconv.ParseFloat(raw, 64)
+	val, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0, err
+	}
+	return val, nil
 }
