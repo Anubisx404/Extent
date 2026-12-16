@@ -14,6 +14,7 @@ import (
 
 	"github.com/Anubisx404/Extent/internal/process"
 	"github.com/Anubisx404/Extent/internal/scanner"
+	"github.com/Anubisx404/Extent/recipes"
 	"gopkg.in/yaml.v3"
 )
 
@@ -83,8 +84,19 @@ func AnalyzeWithOptions(root string, opts Options) (Result, error) {
 	result.Loggers = append(result.Loggers, pythonSignals.Loggers...)
 	result.Queues = append(result.Queues, pythonSignals.Queues...)
 	result.ExternalHTTPClients = append(result.ExternalHTTPClients, pythonSignals.ExternalHTTPClients...)
-	if exists(filepath.Join(scan.Root, "requirements.txt")) {
+	if exists(filepath.Join(scan.Root, "requirements.txt")) || exists(filepath.Join(scan.Root, "pyproject.toml")) {
 		result.TestCommands = append(result.TestCommands, "pytest")
+	}
+	if loadedRecipes, rErr := recipes.All(); rErr == nil {
+		byName := make(map[string]recipes.Recipe, len(loadedRecipes))
+		for _, rec := range loadedRecipes {
+			byName[rec.Name] = rec
+		}
+		for _, fw := range result.Frameworks {
+			if rec, ok := byName[fw]; ok && rec.Support.Reason != "" && rec.Support.Bootstrap != "stable" {
+				result.Recommendations = append(result.Recommendations, fmt.Sprintf("%s (%s bootstrap): %s", rec.Name, rec.Support.Bootstrap, rec.Support.Reason))
+			}
+		}
 	}
 	goSignals := analyzeGoMod(scan.Root)
 	result.Loggers = append(result.Loggers, goSignals.Loggers...)
@@ -201,19 +213,26 @@ func analyzePackageJSON(root string) (depSignals, []string) {
 }
 
 func analyzePythonRequirements(root string) depSignals {
-	data, err := os.ReadFile(filepath.Join(root, "requirements.txt"))
-	if err != nil {
+	var chunks []string
+	for _, name := range []string{"requirements.txt", "pyproject.toml"} {
+		if data, err := os.ReadFile(filepath.Join(root, name)); err == nil {
+			chunks = append(chunks, strings.ToLower(string(data)))
+		}
+	}
+	if len(chunks) == 0 {
 		return depSignals{}
 	}
-	text := strings.ToLower(string(data))
+	text := strings.Join(chunks, "\n")
 	signals := depSignals{}
 	for dep, logger := range map[string]string{"structlog": "structlog", "loguru": "loguru"} {
 		if strings.Contains(text, dep) {
 			signals.Loggers = append(signals.Loggers, logger)
 		}
 	}
-	if strings.Contains(text, "celery") {
-		signals.Queues = append(signals.Queues, "celery")
+	for _, q := range []string{"celery", "dramatiq", "rq"} {
+		if strings.Contains(text, q) {
+			signals.Queues = append(signals.Queues, q)
+		}
 	}
 	for dep, client := range map[string]string{"requests": "requests", "httpx": "httpx", "aiohttp": "aiohttp"} {
 		if strings.Contains(text, dep) {

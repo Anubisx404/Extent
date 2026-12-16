@@ -66,6 +66,27 @@ func goPlan(root string, opts Options) ([]fileops.Step, error) {
 			steps = append(steps, fileops.Step{Path: ep, Action: fileops.Update, Data: old, Mode: 0644})
 		}
 	}
+	goModStr := string(goModBefore)
+	if strings.Contains(goModStr, "github.com/gin-gonic/gin") {
+		ginRel := "internal/observability/gin.go"
+		if old, e := os.ReadFile(filepath.Join(root, ginRel)); e != nil || string(old) != goGinMiddleware {
+			a := fileops.Create
+			if e == nil {
+				a = fileops.Update
+			}
+			steps = append(steps, fileops.Step{Path: ginRel, Action: a, Data: []byte(goGinMiddleware), Mode: 0644})
+		}
+	}
+	if strings.Contains(goModStr, "github.com/gofiber/fiber/v2") {
+		fiberRel := "internal/observability/fiber.go"
+		if old, e := os.ReadFile(filepath.Join(root, fiberRel)); e != nil || string(old) != goFiberMiddleware {
+			a := fileops.Create
+			if e == nil {
+				a = fileops.Update
+			}
+			steps = append(steps, fileops.Step{Path: fiberRel, Action: a, Data: []byte(goFiberMiddleware), Mode: 0644})
+		}
+	}
 	return steps, nil
 }
 
@@ -136,6 +157,28 @@ func addGoObservabilityLifecyclePure(path, imp string, out *[]byte) error {
 				function.Body.List = append([]ast.Stmt{shutdown}, function.Body.List...)
 			}
 			ast.Inspect(function.Body, func(n ast.Node) bool {
+				if comp, ok := n.(*ast.CompositeLit); ok {
+					if sel, ok := comp.Type.(*ast.SelectorExpr); ok {
+						if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "http" && sel.Sel.Name == "Server" {
+							for _, elt := range comp.Elts {
+								if kv, ok := elt.(*ast.KeyValueExpr); ok {
+									if keyIdent, ok := kv.Key.(*ast.Ident); ok && keyIdent.Name == "Handler" && !isWrapHandlerCall(kv.Value) {
+										kv.Value = &ast.CallExpr{
+											Fun: &ast.SelectorExpr{
+												X:   ast.NewIdent("extentotel"),
+												Sel: ast.NewIdent("WrapHandler"),
+											},
+											Args: []ast.Expr{
+												kv.Value,
+												&ast.BasicLit{Kind: token.STRING, Value: `"http.server"`},
+											},
+										}
+									}
+								}
+							}
+						}
+					}
+				}
 				call, ok := n.(*ast.CallExpr)
 				if !ok || len(call.Args) != 2 {
 					return true
@@ -159,6 +202,7 @@ func addGoObservabilityLifecyclePure(path, imp string, out *[]byte) error {
 				}
 				return true
 			})
+			injectFrameworkMiddleware(function.Body)
 			foundMain = true
 			break
 		}
@@ -207,6 +251,57 @@ func isWrapHandlerCall(expr ast.Expr) bool {
 	pkg, ok := sel.X.(*ast.Ident)
 	return ok && pkg.Name == "extentotel" && sel.Sel.Name == "WrapHandler"
 }
+
+func injectFrameworkMiddleware(body *ast.BlockStmt) {
+	if body == nil {
+		return
+	}
+	var updated []ast.Stmt
+	for _, stmt := range body.List {
+		updated = append(updated, stmt)
+		assign, ok := stmt.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			continue
+		}
+		lhs, ok := assign.Lhs[0].(*ast.Ident)
+		if !ok {
+			continue
+		}
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		var mwName string
+		if pkg.Name == "gin" && (sel.Sel.Name == "Default" || sel.Sel.Name == "New") {
+			mwName = "GinMiddleware"
+		} else if pkg.Name == "fiber" && sel.Sel.Name == "New" {
+			mwName = "FiberMiddleware"
+		}
+		if mwName != "" {
+			mwCall := &ast.ExprStmt{
+				X: &ast.CallExpr{
+					Fun: &ast.SelectorExpr{X: ast.NewIdent(lhs.Name), Sel: ast.NewIdent("Use")},
+					Args: []ast.Expr{
+						&ast.CallExpr{
+							Fun:  &ast.SelectorExpr{X: ast.NewIdent("extentotel"), Sel: ast.NewIdent(mwName)},
+							Args: []ast.Expr{&ast.BasicLit{Kind: token.STRING, Value: `"http.server"`}},
+						},
+					},
+				},
+			}
+			updated = append(updated, mwCall)
+		}
+	}
+	body.List = updated
+}
 func goEntrypoints(root string) []string {
 	r := []string{"main.go"}
 	for _, d := range []string{"cmd"} {
@@ -250,6 +345,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"sync"
 	"syscall"
@@ -263,6 +359,7 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/log/global"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -320,6 +417,7 @@ func init() {
 			sdkmetric.WithResource(res),
 		)
 		otel.SetMeterProvider(meterProvider)
+		registerRuntimeMetrics()
 	}
 
 	logExporter, err := otlploghttp.New(context.Background())
@@ -388,8 +486,124 @@ func Shutdown() {
 		}
 	})
 }
+
+func registerRuntimeMetrics() {
+	meter := otel.Meter("extent.runtime")
+	goroutines, err1 := meter.Int64ObservableGauge("go_goroutines")
+	heapAlloc, err2 := meter.Int64ObservableGauge("process_resident_memory_bytes")
+	gcPause, err3 := meter.Float64ObservableGauge("runtime_gc_pause_ms")
+	if err1 != nil || err2 != nil || err3 != nil {
+		return
+	}
+	_, _ = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		o.ObserveInt64(goroutines, int64(runtime.NumGoroutine()))
+		o.ObserveInt64(heapAlloc, int64(ms.HeapAlloc))
+		if ms.NumGC > 0 {
+			last := ms.PauseNs[(ms.NumGC+255)%256]
+			o.ObserveFloat64(gcPause, float64(last)/1e6)
+		}
+		return nil
+	}, goroutines, heapAlloc, gcPause)
+}
 `
 
 func goBootstrapWithoutSignalHandler() string {
 	return strings.Replace(goBootstrap, "\tgo shutdownOnSignal()\n", "\t// The application handles SIGINT/SIGTERM itself, so Extent installs no signal handler.\n\t_ = shutdownOnSignal\n", 1)
 }
+
+const goGinMiddleware = `package observability
+
+import (
+	"log/slog"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	oteltrace "go.opentelemetry.io/otel/trace"
+)
+
+func GinMiddleware(operation string) gin.HandlerFunc {
+	if operation == "" {
+		operation = "http.server"
+	}
+	tracer := otel.Tracer("extent.gin")
+	meter := otel.Meter("extent.gin")
+	hist, _ := meter.Float64Histogram("http.server.request.duration")
+	return func(c *gin.Context) {
+		start := time.Now()
+		ctx, span := tracer.Start(c.Request.Context(), operation+" "+c.FullPath(), oteltrace.WithSpanKind(oteltrace.SpanKindServer))
+		defer span.End()
+		if reqID := c.GetHeader("X-Request-ID"); reqID != "" {
+			span.SetAttributes(attribute.String("http.request.header.x_request_id", reqID))
+			slog.InfoContext(ctx, "HTTP request", "http.request.header.x_request_id", reqID)
+		}
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+		route := c.FullPath()
+		if route == "" {
+			route = c.Request.URL.Path
+		}
+		attrs := []attribute.KeyValue{
+			attribute.String("http.route", route),
+			attribute.String("http.request.method", c.Request.Method),
+			attribute.Int("http.response.status_code", c.Writer.Status()),
+		}
+		span.SetAttributes(attrs...)
+		if hist != nil {
+			hist.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(attrs...))
+		}
+	}
+}
+`
+
+const goFiberMiddleware = `package observability
+
+import (
+	"log/slog"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	oteltrace "go.opentelemetry.io/otel/trace"
+)
+
+func FiberMiddleware(operation string) fiber.Handler {
+	if operation == "" {
+		operation = "http.server"
+	}
+	tracer := otel.Tracer("extent.fiber")
+	meter := otel.Meter("extent.fiber")
+	hist, _ := meter.Float64Histogram("http.server.request.duration")
+	return func(c *fiber.Ctx) error {
+		start := time.Now()
+		ctx, span := tracer.Start(c.UserContext(), operation+" "+c.Path(), oteltrace.WithSpanKind(oteltrace.SpanKindServer))
+		defer span.End()
+		if reqID := c.Get("X-Request-ID"); reqID != "" {
+			span.SetAttributes(attribute.String("http.request.header.x_request_id", reqID))
+			slog.InfoContext(ctx, "HTTP request", "http.request.header.x_request_id", reqID)
+		}
+		c.SetUserContext(ctx)
+		err := c.Next()
+		route := c.Route().Path
+		if route == "" {
+			route = c.Path()
+		}
+		attrs := []attribute.KeyValue{
+			attribute.String("http.route", route),
+			attribute.String("http.request.method", c.Method()),
+			attribute.Int("http.response.status_code", c.Response().StatusCode()),
+		}
+		span.SetAttributes(attrs...)
+		if hist != nil {
+			hist.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(attrs...))
+		}
+		return err
+	}
+}
+`

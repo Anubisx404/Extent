@@ -238,8 +238,13 @@ def extent_deep_span(name, attributes=None):
 """
 
 class ExtentDeepTransformer(cst.CSTTransformer):
+    def __init__(self):
+        self.changed = False
+
     def leave_Call(self, original_node, updated_node):
         text = original_node.func.code if hasattr(original_node.func, "code") else ""
+        if "extent_deep_wrap" in text:
+            return updated_node
         markers = []
         if any(name in text for name in ["route", "get", "post", "put", "delete"]):
             markers.append("http_routes")
@@ -253,15 +258,26 @@ class ExtentDeepTransformer(cst.CSTTransformer):
             markers.append("log_statements")
         if not markers:
             return updated_node
-        return updated_node.with_changes(
-            whitespace_before_args=cst.ParenthesizedWhitespace(
-                first_line=cst.TrailingWhitespace(
-                    whitespace=cst.SimpleWhitespace(""),
-                    comment=cst.Comment("# extent.deep " + ",".join(markers)),
-                    newline=cst.Newline(),
-                )
-            )
+        self.changed = True
+        span_name = markers[0] + "." + text.replace('"', "").replace("'", "")
+        return cst.Call(
+            func=cst.Name("extent_deep_wrap"),
+            args=[
+                cst.Arg(value=cst.SimpleString(f'"{span_name}"')),
+                cst.Arg(value=cst.Lambda(params=cst.Parameters(), body=updated_node)),
+            ],
         )
+
+    def leave_Module(self, original_node, updated_node):
+        if not self.changed:
+            return updated_node
+        helper = cst.parse_module(
+            "from opentelemetry import trace as _extent_trace\n"
+            "def extent_deep_wrap(name, fn):\n"
+            "    with _extent_trace.get_tracer('extent.deep').start_as_current_span(name):\n"
+            "        return fn()\n"
+        )
+        return updated_node.with_changes(body=list(helper.body) + list(updated_node.body))
 
 def patch_file(path):
     source = open(path, "r", encoding="utf-8").read()

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -83,14 +84,9 @@ func NewPlan(root, kind string, steps []Step) (Plan, error) {
 }
 
 type Options struct {
-	// FailAfter injects a failure before applying the step at this zero-based
-	// count. Values <= 0 disable injection.
-	FailAfter int
-	// FailWriteAt injects a failure before the Nth (1-based) mutating
-	// filesystem operation of the apply: backup writes, target writes, deletes
-	// and the manifest save, in that order. Values <= 0 disable injection. It
-	// exists so tests can prove rollback at every write boundary.
+	FailAfter   int
 	FailWriteAt int
+	Force       bool
 }
 
 type snapshot struct {
@@ -137,7 +133,7 @@ func ApplyWithOptions(plan Plan, options Options) (manifest state.Manifest, err 
 			return manifest, err
 		}
 		owner, isOwned := owned[step.Path]
-		if isOwned && before.existed && state.Hash(before.data) != owner.after {
+		if !options.Force && isOwned && before.existed && state.Hash(before.data) != owner.after {
 			return manifest, fmt.Errorf("%w: owned target %s was modified", ErrConflict, step.Path)
 		}
 
@@ -147,7 +143,9 @@ func ApplyWithOptions(plan Plan, options Options) (manifest state.Manifest, err 
 				if isOwned && state.Hash(before.data) == state.Hash(step.Data) {
 					continue
 				}
-				return manifest, fmt.Errorf("%w: create target %s already exists", ErrConflict, step.Path)
+				if !options.Force {
+					return manifest, fmt.Errorf("%w: create target %s already exists", ErrConflict, step.Path)
+				}
 			}
 		case Update:
 			if !before.existed {
@@ -269,17 +267,21 @@ func ApplyWithOptions(plan Plan, options Options) (manifest state.Manifest, err 
 }
 
 func Undo(root string) error {
-	return undo(root, "")
+	return undo(root, "", false)
 }
 
 func UndoKind(root, kind string) error {
+	return UndoKindWithOptions(root, kind, false)
+}
+
+func UndoKindWithOptions(root, kind string, force bool) error {
 	if strings.TrimSpace(kind) == "" {
 		return fmt.Errorf("operation kind is required")
 	}
-	return undo(root, kind)
+	return undo(root, kind, force)
 }
 
-func undo(root, kind string) error {
+func undo(root, kind string, force bool) error {
 	absoluteRoot, err := filepath.Abs(root)
 	if err != nil {
 		return err
@@ -325,11 +327,14 @@ func undo(root, kind string) error {
 		step := undoStep{entry: entry, full: full}
 		switch Action(entry.Action) {
 		case Create:
-			if !current.existed || state.Hash(current.data) != entry.After {
+			if !force && (!current.existed || state.Hash(current.data) != entry.After) {
 				return fmt.Errorf("%w: created target %s was modified or removed", ErrConflict, entry.Path)
 			}
+			if !current.existed {
+				continue
+			}
 		case Update:
-			if !current.existed || state.Hash(current.data) != entry.After {
+			if !force && (!current.existed || state.Hash(current.data) != entry.After) {
 				return fmt.Errorf("%w: updated target %s was modified or removed", ErrConflict, entry.Path)
 			}
 			step.backup, err = readVerifiedBackup(absoluteRoot, entry)
@@ -337,7 +342,7 @@ func undo(root, kind string) error {
 				return err
 			}
 		case Delete:
-			if current.existed {
+			if !force && current.existed {
 				return fmt.Errorf("%w: deleted target %s was recreated", ErrConflict, entry.Path)
 			}
 			step.backup, err = readVerifiedBackup(absoluteRoot, entry)
@@ -644,7 +649,13 @@ func acquireLock(root, operation string) (*os.File, error) {
 	path := filepath.Join(directory, "lock")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrLocked, err)
+		if os.IsExist(err) && isLockStale(path) {
+			_ = os.Remove(path)
+			file, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrLocked, err)
+		}
 	}
 	if _, err := fmt.Fprintf(file, "pid=%d\noperation=%s\nstarted=%s\n", os.Getpid(), operation, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		file.Close()
@@ -657,6 +668,30 @@ func acquireLock(root, operation string) (*os.File, error) {
 		return nil, err
 	}
 	return file, nil
+}
+
+func isLockStale(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var pid int
+	var started time.Time
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "pid=") {
+			pid, _ = strconv.Atoi(strings.TrimPrefix(line, "pid="))
+		} else if strings.HasPrefix(line, "started=") {
+			started, _ = time.Parse(time.RFC3339Nano, strings.TrimPrefix(line, "started="))
+		}
+	}
+	if pid > 0 && !isProcessAlive(pid) {
+		return true
+	}
+	if !started.IsZero() && time.Since(started) > 10*time.Minute {
+		return true
+	}
+	return false
 }
 
 func releaseLock(file *os.File) {

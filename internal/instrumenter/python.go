@@ -77,11 +77,11 @@ func pythonPlan(root string, opts Options) ([]fileops.Step, error) {
 			steps = append(steps, fileops.Step{Path: "pyproject.toml", Action: fileops.Update, Data: []byte(updated), Mode: 0644})
 		}
 	}
-	ep, e := selectPythonEntrypoint(root, opts)
+	eps, e := selectPythonEntrypoints(root, opts)
 	if e != nil {
 		return nil, e
 	}
-	if ep != "" {
+	for _, ep := range eps {
 		old, _ := os.ReadFile(filepath.Join(root, ep))
 		if !strings.Contains(string(old), marker) {
 			text := string(old)
@@ -148,29 +148,44 @@ func mergeRequirements(text string, packages []string) string {
 }
 
 func selectPythonEntrypoint(root string, opts Options) (string, error) {
+	eps, err := selectPythonEntrypoints(root, opts)
+	if err != nil {
+		return "", err
+	}
+	if len(eps) == 0 {
+		return "", nil
+	}
+	return eps[0], nil
+}
+
+func selectPythonEntrypoints(root string, opts Options) ([]string, error) {
 	if opts.Entrypoint != "" {
 		if filepath.IsAbs(opts.Entrypoint) || filepath.VolumeName(opts.Entrypoint) != "" {
-			return "", fmt.Errorf("invalid entrypoint %q", opts.Entrypoint)
+			return nil, fmt.Errorf("invalid entrypoint %q", opts.Entrypoint)
 		}
 		cleaned := filepath.ToSlash(filepath.Clean(opts.Entrypoint))
 		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") || !strings.HasSuffix(cleaned, ".py") {
-			return "", fmt.Errorf("invalid entrypoint %q", opts.Entrypoint)
+			return nil, fmt.Errorf("invalid entrypoint %q", opts.Entrypoint)
 		}
 		if exists(filepath.Join(root, filepath.FromSlash(cleaned))) {
-			return cleaned, nil
+			return []string{cleaned}, nil
 		}
-		return "", fmt.Errorf("invalid entrypoint %q", opts.Entrypoint)
+		return nil, fmt.Errorf("invalid entrypoint %q", opts.Entrypoint)
 	}
 	ep, err := selectEntrypoint(root, opts, []string{"main.py", "app.py"})
-	if err != nil || ep != "" {
-		return ep, err
+	if err != nil {
+		return nil, err
 	}
+	if ep != "" {
+		return []string{ep}, nil
+	}
+	var out []string
 	if exists(filepath.Join(root, "manage.py")) {
-		return "manage.py", nil
+		out = append(out, "manage.py")
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return "", nil
+		return out, nil
 	}
 	var found []string
 	for _, entry := range entries {
@@ -184,13 +199,13 @@ func selectPythonEntrypoint(root string, opts Options) (string, error) {
 		}
 	}
 	sort.Strings(found)
-	if len(found) > 1 {
-		return "", fmt.Errorf("ambiguous entrypoints: %s", strings.Join(found, ", "))
+	if len(found) > 1 && len(out) == 0 {
+		return nil, fmt.Errorf("ambiguous entrypoints: %s", strings.Join(found, ", "))
 	}
 	if len(found) == 1 {
-		return found[0], nil
+		out = append(out, found[0])
 	}
-	return "", nil
+	return out, nil
 }
 
 func readPythonInspectionText(root string) string {
@@ -674,6 +689,36 @@ try:
 except Exception:
     Psycopg2Instrumentor = None
 
+try:
+    from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
+except Exception:
+    PsycopgInstrumentor = None
+
+try:
+    from opentelemetry.instrumentation.asyncpg import AsyncPGInstrumentor
+except Exception:
+    AsyncPGInstrumentor = None
+
+try:
+    from opentelemetry.instrumentation.pymongo import PymongoInstrumentor
+except Exception:
+    PymongoInstrumentor = None
+
+try:
+    from opentelemetry.instrumentation.redis import RedisInstrumentor
+except Exception:
+    RedisInstrumentor = None
+
+try:
+    from opentelemetry.instrumentation.mysql import MySQLInstrumentor
+except Exception:
+    MySQLInstrumentor = None
+
+try:
+    from opentelemetry.instrumentation.pymysql import PyMySQLInstrumentor
+except Exception:
+    PyMySQLInstrumentor = None
+
 resource = Resource.create({
     "service.name": os.getenv("OTEL_SERVICE_NAME", "service"),
     "service.namespace": os.getenv("OTEL_SERVICE_NAMESPACE", "default"),
@@ -707,6 +752,29 @@ if SQLAlchemyInstrumentor is not None:
     SQLAlchemyInstrumentor().instrument(enable_commenter=True, commenter_options={})
 if Psycopg2Instrumentor is not None:
     Psycopg2Instrumentor().instrument(enable_commenter=True)
+if PsycopgInstrumentor is not None:
+    PsycopgInstrumentor().instrument(enable_commenter=True)
+if AsyncPGInstrumentor is not None:
+    AsyncPGInstrumentor().instrument()
+if PymongoInstrumentor is not None:
+    PymongoInstrumentor().instrument()
+if RedisInstrumentor is not None:
+    RedisInstrumentor().instrument()
+if MySQLInstrumentor is not None:
+    MySQLInstrumentor().instrument()
+if PyMySQLInstrumentor is not None:
+    PyMySQLInstrumentor().instrument()
+
+try:
+    import resource as _py_resource
+    from opentelemetry.metrics import Observation as _OtelObservation
+    _py_meter = meter_provider.get_meter("extent.runtime")
+    def _observe_rss(_options):
+        rss_kb = _py_resource.getrusage(_py_resource.RUSAGE_SELF).ru_maxrss
+        return [_OtelObservation(rss_kb * 1024)]
+    _py_meter.create_observable_gauge("process_resident_memory_bytes", callbacks=[_observe_rss])
+except Exception:
+    pass
 
 atexit.register(logger_provider.shutdown)
 atexit.register(meter_provider.shutdown)

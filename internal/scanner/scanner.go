@@ -47,6 +47,10 @@ func Scan(root string) (Result, error) {
 	var goNetHTTPPath string
 	var pyprojectPath string
 	var pyprojectRel string
+	var packageJSONRel string
+	var hasNpmLock bool
+	var hasPnpmLock bool
+	var hasYarnLock bool
 	err = filepath.WalkDir(absRoot, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -68,19 +72,23 @@ func Scan(root string) (Result, error) {
 		switch {
 		case base == "package.json":
 			runtimes["node"] = true
-			packageManagers["npm"] = true
+			if packageJSONRel == "" {
+				packageJSONRel = rel
+			}
 			result.Signals = append(result.Signals, Signal{Kind: "runtime", Path: rel, Value: "node"})
-			result.Signals = append(result.Signals, Signal{Kind: "package-manager", Path: rel, Value: "npm"})
 			if err := addPackageSignals(path, rel, frameworks, databaseLibraries, &result); err != nil {
 				result.Warnings = append(result.Warnings, Warning{Kind: "manifest", Path: rel, Detail: err.Error()})
 			}
 		case base == "package-lock.json":
+			hasNpmLock = true
 			packageManagers["npm"] = true
 			result.Signals = append(result.Signals, Signal{Kind: "package-manager", Path: rel, Value: "npm"})
 		case base == "pnpm-lock.yaml":
+			hasPnpmLock = true
 			packageManagers["pnpm"] = true
 			result.Signals = append(result.Signals, Signal{Kind: "package-manager", Path: rel, Value: "pnpm"})
 		case base == "yarn.lock":
+			hasYarnLock = true
 			packageManagers["yarn"] = true
 			result.Signals = append(result.Signals, Signal{Kind: "package-manager", Path: rel, Value: "yarn"})
 		case base == "go.mod":
@@ -139,6 +147,11 @@ func Scan(root string) (Result, error) {
 	})
 	if err != nil {
 		return Result{}, err
+	}
+
+	if packageJSONRel != "" && (hasNpmLock || (!hasPnpmLock && !hasYarnLock)) && !packageManagers["npm"] {
+		packageManagers["npm"] = true
+		result.Signals = append(result.Signals, Signal{Kind: "package-manager", Path: packageJSONRel, Value: "npm"})
 	}
 
 	if pyprojectPath != "" && !packageManagers["pip"] && !packageManagers["poetry"] && !packageManagers["uv"] {
@@ -240,6 +253,9 @@ var textFrameworkNeedles = map[string]string{
 	"django":                   "django",
 	"flask":                    "flask",
 	"microsoft.aspnetcore":     "aspnetcore",
+	"microsoft.net.sdk.web":    "aspnetcore",
+	"entityframeworkcore":      "efcore",
+	"hotchocolate":             "hotchocolate",
 	"spring-boot":              "springboot",
 	"github.com/gin-gonic/gin": "gin",
 	"github.com/gofiber/fiber": "fiber",
