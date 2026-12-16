@@ -15,29 +15,46 @@
 
 	const rows = $derived.by(() => {
 		const l = layers;
+		const infra = l?.infrastructure;
+		const db = l?.databaseStorage;
+		const rt = l?.applicationRuntime;
+		const api = l?.apiEndpoint;
+		const fe = l?.frontend;
+		const e2e = l?.endToEnd;
 		return [
 			{
 				idx: 'L1',
 				name: 'Infrastructure & OS',
-				status: normalizeStatus(l?.infrastructure?.status),
-				summary: l?.infrastructure?.status === 'measured'
-					? `CPU ${(l.infrastructure.cpuUtilizationPct ?? 0).toFixed(0)}% · Load ${(l.infrastructure.loadAvg1m ?? 0).toFixed(2)} · Container ${(l.infrastructure.containerCpuUtilPct ?? 0).toFixed(0)}%`
-					: 'Requires node-exporter / cAdvisor'
+				status: normalizeStatus(infra?.status),
+				summary: infra?.status === 'measured'
+					? [
+							`Host CPU ${(infra.cpuUtilizationPct ?? 0).toFixed(0)}%`,
+							infra.rssBytes ? `RSS ${(infra.rssBytes / (1024 * 1024)).toFixed(1)} MB` : '',
+							infra.containerCpuUtilPct && infra.containerCpuUtilPct > 0
+								? `Container ${infra.containerCpuUtilPct.toFixed(0)}%`
+								: 'No containers'
+						].filter(Boolean).join(' · ')
+					: 'Requires node-exporter / cAdvisor or Local Telemetry'
 			},
 			{
 				idx: 'L2',
 				name: 'Network & Edge',
 				status: normalizeStatus(l?.networkEdge?.status),
 				summary: l?.networkEdge?.status === 'measured'
-					? `DNS ${l.networkEdge.dnsLookupMs.toFixed(1)}ms · TLS ${l.networkEdge.tlsHandshakeMs.toFixed(1)}ms · Jitter ${l.networkEdge.jitterMs.toFixed(1)}ms`
+					? `${l.networkEdge.protocol || 'HTTP'} · DNS ${l.networkEdge.dnsLookupMs.toFixed(1)}ms · TCP ${l.networkEdge.tcpConnectMs.toFixed(1)}ms · TTFB ${l.networkEdge.ttfbMs.toFixed(1)}ms · Jitter ${l.networkEdge.jitterMs.toFixed(1)}ms`
 					: 'Pass target URL to probe'
 			},
 			{
 				idx: 'L3',
 				name: 'Database & Storage',
-				status: normalizeStatus(l?.databaseStorage?.status),
-				summary: l?.databaseStorage?.status === 'measured'
-					? `p95 ${(l.databaseStorage.queryP95Ms ?? 0).toFixed(1)}ms · Plan/Exec ${(l.databaseStorage.planTimeMs ?? 0).toFixed(1)}/${(l.databaseStorage.execTimeMs ?? 0).toFixed(1)}ms · N+1 ${l.databaseStorage.nPlusOneFindingsCount ?? 0}`
+				status: normalizeStatus(db?.status),
+				summary: db?.status === 'measured'
+					? [
+							`p50/p95/p99 ${(db.queryP50Ms ?? 0).toFixed(1)}/${(db.queryP95Ms ?? 0).toFixed(1)}/${(db.queryP99Ms ?? 0).toFixed(1)}ms`,
+							db.dbShare ? `DB Share ${(db.dbShare * 100).toFixed(0)}%` : '',
+							db.poolMax ? `Pool ${db.poolActive ?? 0}/${db.poolMax}` : '',
+							`N+1 ${db.nPlusOneFindingsCount ?? 0}`
+						].filter(Boolean).join(' · ')
 					: 'No DB telemetry in window'
 			},
 			{
@@ -51,33 +68,42 @@
 			{
 				idx: 'L5',
 				name: 'App Runtime',
-				status: normalizeStatus(l?.applicationRuntime?.status),
-				summary: l?.applicationRuntime?.status === 'measured'
-					? `EventLoop ${(l.applicationRuntime.eventLoopLagMs ?? 0).toFixed(1)}ms · GC ${(l.applicationRuntime.gcPauseP95Ms ?? 0).toFixed(1)}ms · Pool ${(l.applicationRuntime.workerPoolUtilPct ?? 0).toFixed(0)}%`
+				status: normalizeStatus(rt?.status),
+				summary: rt?.status === 'measured'
+					? [
+							rt.heapUsedBytes ? `Heap ${(rt.heapUsedBytes / (1024 * 1024)).toFixed(1)} MB` : '',
+							`GC ${(rt.gcPauseP95Ms ?? 0).toFixed(1)}ms`,
+							`Pool ${(rt.workerPoolUtilPct ?? 0).toFixed(0)}%`,
+							rt.eventLoopLagMs ? `EventLoop ${rt.eventLoopLagMs.toFixed(1)}ms` : '',
+							rt.goroutines ? `Goroutines ${rt.goroutines.toFixed(0)}` : ''
+						].filter(Boolean).join(' · ')
 					: 'No runtime metrics'
 			},
 			{
 				idx: 'L6',
 				name: 'API & Endpoints',
-				status: normalizeStatus(l?.apiEndpoint?.status),
-				summary: l?.apiEndpoint?.status === 'measured'
-					? `RPS ${(l.apiEndpoint.rps ?? 0).toFixed(1)} · p95 ${(l.apiEndpoint.p95Ms ?? 0).toFixed(1)}ms · gRPC ${(l.apiEndpoint.grpcP95Ms ?? 0).toFixed(0)}ms`
+				status: normalizeStatus(api?.status),
+				summary: api?.status === 'measured'
+					? `RPS ${(api.rps ?? 0).toFixed(1)} · p50/p95/p99 ${(api.p50Ms ?? 0).toFixed(1)}/${(api.p95Ms ?? 0).toFixed(1)}/${(api.p99Ms ?? 0).toFixed(1)}ms · Err ${(api.errorRatePct ?? 0).toFixed(2)}%`
 					: 'No HTTP RED samples'
 			},
 			{
 				idx: 'L7',
 				name: 'Frontend Web Vitals',
-				status: normalizeStatus(l?.frontend?.status),
-				summary: l?.frontend?.status === 'measured'
-					? `${l.frontend.source}: LCP ${l.frontend.lcpMs.toFixed(0)}ms · INP ${l.frontend.inpMs.toFixed(0)}ms · CLS ${l.frontend.cls.toFixed(3)}`
+				status: normalizeStatus(fe?.status),
+				summary: fe?.status === 'measured'
+					? `${fe.source}: LCP ${fe.lcpMs.toFixed(0)}ms · INP ${fe.inpMs.toFixed(0)}ms · CLS ${fe.cls.toFixed(3)} · Hydration ${fe.hydrationMs.toFixed(0)}ms`
 					: 'Run extent report --browser'
 			},
 			{
 				idx: 'L8',
 				name: 'End-to-End & Apdex',
-				status: normalizeStatus(l?.endToEnd?.status),
-				summary: l?.endToEnd?.apdex
-					? `Apdex ${l.endToEnd.apdex.score.toFixed(2)} (${l.endToEnd.apdex.rating}) · T=${l.endToEnd.apdex.thresholdMs.toFixed(0)}ms`
+				status: normalizeStatus(e2e?.status),
+				summary: e2e?.apdex
+					? [
+							`Apdex ${e2e.apdex.score.toFixed(2)} (${e2e.apdex.rating})`,
+							e2e.journeyName ? `${e2e.journeyName} (${e2e.steps?.length ?? 0} steps, ${(e2e.journeyDurationMs ?? 0).toFixed(1)}ms)` : `T=${e2e.apdex.thresholdMs.toFixed(0)}ms`
+						].join(' · ')
 					: 'Run soak or --journey'
 			}
 		];

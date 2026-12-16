@@ -21,6 +21,11 @@
 </script>
 
 <div class="net-wrap">
+	{#if measured}
+		<div class="net-meta mono">
+			{network!.protocol || 'HTTP'} · {network!.samples} sample(s) · source: {network!.source}
+		</div>
+	{/if}
 	<div class="phase-bar" aria-label="Network connection waterfall">
 		<div class="seg dns" style:width="{dnsPct}%" title="DNS Lookup"></div>
 		<div class="seg tcp" style:width="{tcpPct}%" title="TCP Connect"></div>
@@ -39,6 +44,12 @@
 </div>
 
 <style>
+	.net-meta {
+		font-size: 11px;
+		color: var(--ink-2);
+		margin-bottom: 8px;
+	}
+
 	.phase-bar {
 		display: flex;
 		height: 12px;

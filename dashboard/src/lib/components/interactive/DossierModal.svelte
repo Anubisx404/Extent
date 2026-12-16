@@ -55,6 +55,9 @@
 	.modal {
 		width: 100%;
 		max-width: 720px;
+		max-height: 85vh;
+		display: flex;
+		flex-direction: column;
 		background: var(--surface);
 		border: 2px solid var(--ink);
 		animation: rise 180ms ease-out;
@@ -108,6 +111,7 @@
 
 	.rows {
 		padding: 12px 24px;
+		overflow-y: auto;
 	}
 
 	.row {
@@ -125,7 +129,10 @@
 
 	.row-v {
 		font-size: 12.5px;
+		white-space: pre-wrap;
 		word-break: break-word;
+		max-height: 45vh;
+		overflow: auto;
 	}
 
 	.note {

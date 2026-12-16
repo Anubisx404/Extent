@@ -5,9 +5,10 @@
 	interface Props {
 		percentiles: PercentileKpi[];
 		routeLatencies: RouteLatencyRow[];
+		onSelectRoute?: (route: string) => void;
 	}
 
-	let { percentiles, routeLatencies }: Props = $props();
+	let { percentiles, routeLatencies, onSelectRoute }: Props = $props();
 </script>
 
 <div class="pct-cards">
@@ -33,6 +34,13 @@
 			{ key: 'status', label: 'STATUS', kind: 'chip' }
 		]}
 		rows={routeLatencies}
+		isRowClickable={() => Boolean(onSelectRoute)}
+		onRowClick={(row) => {
+			if (!onSelectRoute) return;
+			const raw = String((row as unknown as RouteLatencyRow).route ?? '');
+			const parts = raw.split(' ');
+			onSelectRoute(parts.length > 1 ? parts.slice(1).join(' ') : raw);
+		}}
 	/>
 {/if}
 

@@ -13,18 +13,39 @@
 	import WebVitalsStrip from '$lib/components/charts/WebVitalsStrip.svelte';
 	import NetworkTimingStrip from '$lib/components/charts/NetworkTimingStrip.svelte';
 	import FullStackLayersGrid from '$lib/components/charts/FullStackLayersGrid.svelte';
+	import RouteSwitcher from '$lib/components/interactive/RouteSwitcher.svelte';
+	import TelemetryStackMatrix from '$lib/components/charts/TelemetryStackMatrix.svelte';
 
 	const ctrl = useDashboard();
 	const d = $derived(ctrl.activeData);
+	const activeRoute = $derived(
+		ctrl.selectedRoute ? d.routes.find((r) => r.route === ctrl.selectedRoute) ?? null : null
+	);
+	const displayPath = $derived(
+		activeRoute ? (activeRoute.method ? `${activeRoute.method} ${activeRoute.route}` : activeRoute.route) : d.slowestPath
+	);
+	const displayHttpMs = $derived(activeRoute ? activeRoute.p95Ms : d.httpP95Ms);
+	const displayDbMs = $derived(activeRoute && activeRoute.dbP95Ms !== undefined ? activeRoute.dbP95Ms : d.dbP95Ms);
 </script>
 
 <AlertBanner warningHead={d.warningHead} />
 
 <div class="board">
-	<BoardPanel title="Slowest path" figure="Fig. 1 — p95 on a log scale" span={7}>
-		<div class="path mono">{d.slowestPath}</div>
-		<LatencyRulerLive httpMs={d.httpP95Ms} dbMs={d.dbP95Ms} measured={d.latencyMeasured} />
-		<p class="summary">{d.summary}</p>
+	<BoardPanel title="Slowest path" figure="Fig. 1 — p95 on a log scale ({d.routes.length} endpoint{d.routes.length === 1 ? '' : 's'} tested)" span={7}>
+		<RouteSwitcher routes={d.routes} slowestPath={d.slowestPath} httpP95Ms={d.httpP95Ms} />
+		<div class="path mono">{displayPath}</div>
+		<LatencyRulerLive httpMs={displayHttpMs} dbMs={displayDbMs} measured={d.latencyMeasured || Boolean(activeRoute)} />
+		{#if activeRoute}
+			<div class="scan-strip mono">
+				<span>p50: {activeRoute.p50Ms !== undefined ? `${activeRoute.p50Ms.toFixed(1)} ms` : '—'}</span>
+				<span>p95: {activeRoute.p95Ms.toFixed(1)} ms</span>
+				<span>p99: {activeRoute.p99Ms !== undefined ? `${activeRoute.p99Ms.toFixed(1)} ms` : '—'}</span>
+				<span>RPS: {activeRoute.rps !== undefined ? activeRoute.rps.toFixed(1) : '—'}</span>
+				<span>Req: {activeRoute.requests ?? '—'}</span>
+			</div>
+		{:else}
+			<p class="summary">{d.summary}</p>
+		{/if}
 		<div class="scan-strip mono">
 			<span>Runtimes: {d.projectMeta.runtimes.join(', ') || 'none'}</span>
 			<span>Frameworks: {d.projectMeta.frameworks.join(', ') || 'none'}</span>
@@ -39,7 +60,13 @@
 	</BoardPanel>
 
 	<BoardPanel title="CPU pressure" figure="Fig. 4 — 1 cell = 1%" span={3}>
-		<CpuWaffleLive containerPct={d.containerCpu} hostPct={d.hostCpu} measured={d.cpuMeasured} />
+		<CpuWaffleLive
+			containerPct={d.containerCpu}
+			hostPct={d.hostCpu}
+			measured={d.cpuMeasured}
+			containerMeasured={d.containerCpuMeasured}
+			hostMeasured={d.hostCpuMeasured}
+		/>
 	</BoardPanel>
 
 	<BoardPanel title="Saturation" figure="Fig. 5 — DB pool slots" span={4}>
@@ -50,9 +77,9 @@
 			measured={d.poolMeasured}
 		/>
 		<div class="pool-kpis">
-			<KpiTile label="HTTP 429" value={d.pool.http429} />
-			<KpiTile label="Queue lag" value={d.pool.queueLag} />
-			<KpiTile label="Mem growth" value={d.pool.memGrowth} />
+			<KpiTile label="HTTP 429" value={d.poolMeasured ? d.pool.http429 : '—'} />
+			<KpiTile label="Queue lag" value={d.poolMeasured ? d.pool.queueLag : '—'} />
+			<KpiTile label="Mem growth" value={d.poolMeasured ? d.pool.memGrowth : '—'} />
 		</div>
 	</BoardPanel>
 
@@ -71,12 +98,17 @@
 	</BoardPanel>
 
 	<BoardPanel title="Browser Web Vitals (Layer 7)" figure="TTFB · FCP · LCP · INP · CLS · TBT · Hydration" span={12}>
-		<WebVitalsStrip frontend={d.layers?.frontend} />
+		<WebVitalsStrip frontend={d.layers?.frontend} selectedRoute={ctrl.selectedRoute} />
 		<PanelLink href="/measurements" label="All 8 Layers" />
 	</BoardPanel>
 
 	<BoardPanel title="Network & Edge (Layer 2)" figure="DNS · TCP · TLS · TTFB · Jitter · Edge Cache" span={12}>
 		<NetworkTimingStrip network={d.layers?.networkEdge} />
+	</BoardPanel>
+
+	<BoardPanel title="Telemetry Stack Pillars" figure="OpenTelemetry · Loki · Mimir/Prometheus · Tempo · Grafana" span={12}>
+		<TelemetryStackMatrix data={d} localTelemetry={ctrl.localTelemetry} compact={true} />
+		<PanelLink href="/architecture" label="Architecture" />
 	</BoardPanel>
 
 	<BoardPanel title="Full-Stack 8-Layer Matrix" figure="Bare Metal to Browser" span={12}>

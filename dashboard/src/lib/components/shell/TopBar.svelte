@@ -50,7 +50,9 @@
 		</div>
 		<a class="fact fact-link" href="/audit">
 			<span class="fact-k micro-label">Score</span>
-			<span class="fact-v display">{data.telemetryScore}/100 · {data.telemetryGrade}</span>
+			<span class="fact-v display">
+				{data.audit.scoreMeasured ? `${data.telemetryScore}/100 · ${data.telemetryGrade}` : data.telemetryGrade}
+			</span>
 		</a>
 		<button type="button" class="fact fact-btn" onclick={ctrl.toggleViewMode} title="Switch between Live Workspace and Specimen Demo">
 			<span class="fact-k micro-label">
@@ -65,6 +67,27 @@
 				<span class="fact-v display">{extentStatus.available ? 'READY' : 'OFFLINE'}</span>
 			</button>
 		{/if}
+		<button
+			type="button"
+			class="fact fact-btn"
+			disabled={ctrl.telemetryBusy}
+			onclick={() => (ctrl.localTelemetry?.running ? ctrl.stopLocalTelemetry() : ctrl.startLocalTelemetry())}
+			title="Start or stop built-in Docker-free OTLP, Prometheus, Tempo, and Loki"
+		>
+			<span class="fact-k micro-label">
+				<span class="beacon" class:specimen={!ctrl.localTelemetry?.running}></span>
+				Local Telemetry
+			</span>
+			<span class="fact-v display">
+				{#if ctrl.telemetryBusy}
+					WORKING…
+				{:else if ctrl.localTelemetry?.running}
+					ON · STOP
+				{:else}
+					OFF · START
+				{/if}
+			</span>
+		</button>
 		<a class="fact fact-link run-cta" href="/methods">
 			<span class="fact-k micro-label">Control plane</span>
 			<span class="fact-v display">Run Extent ▸</span>

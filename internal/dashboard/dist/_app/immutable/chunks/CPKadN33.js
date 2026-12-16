@@ -1,0 +1,1 @@
+import{s,a as o,f as l}from"./DRM8LWrA.js";import{o as f,t as m}from"./BrPM-xLX.js";import{s as n}from"./DGTYI8yR.js";var i=l('<a class="panel-link svelte-16608rh"> </a>');function c(e,t){var a=i(),r=f(a);m(()=>{n(a,"href",t.href),s(r,`Open ${t.label??""} →`)}),o(e,a)}export{c as P};

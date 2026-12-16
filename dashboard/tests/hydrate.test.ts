@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyCapabilityResult } from '../src/lib/domain/hydrate';
 import type { ExtentCommandResult } from '../src/lib/domain/types';
+import { buildLiveWorkspaceBase } from '../src/lib/domain/workspaceClient';
 import { SPECIMEN_DASHBOARD } from '../src/lib/server/specimen';
 
 function makeResult(
@@ -162,5 +163,88 @@ describe('applyCapabilityResult', () => {
 
 		const applied = applyCapabilityResult(next, makeResult('apply', 'extent.apply/v1', { written: ['a', 'b', 'c'] }));
 		expect(applied.projectMeta.plannedFiles).toBe(3);
+	});
+
+	it('clears static specimen data in buildLiveWorkspaceBase and marks unreachable score as Unavailable', () => {
+		const live = buildLiveWorkspaceBase('python-clean-architecture');
+		expect(live.soakMeasured).toBe(false);
+		expect(live.comparisonMeasured).toBe(false);
+		expect(live.comparison.deltas).toEqual([]);
+		expect(live.soak.statusCodes).toEqual([]);
+		expect(live.audit.scoreMeasured).toBe(false);
+		expect(live.audit.cardinalityMeasured).toBe(false);
+		expect(live.audit.labels).toEqual([]);
+		expect(live.audit.dimensions).toEqual([]);
+		expect(live.methods.queries).toEqual([]);
+		expect(live.tabs.find((t) => t.id === 'audit')?.source).toBe('not collected');
+
+		const unavailScore = applyCapabilityResult(
+			live,
+			makeResult('score', 'extent.score/v1', {
+				schema: 'extent.score/v1',
+				total: 0,
+				coverage: 0,
+				complete: false,
+				summary: 'Telemetry Quality Score: 0/100 across 0/7 measured dimensions',
+				dimensions: [
+					{ name: 'Prometheus endpoint', score: 0, status: 'unavailable', detail: 'connection refused' },
+					{ name: 'Log/trace correlation', score: 0, status: 'unknown', detail: '--loki is not set' }
+				]
+			})
+		);
+		expect(unavailScore.audit.scoreMeasured).toBe(false);
+		expect(unavailScore.telemetryGrade).toBe('Unavailable');
+		expect(unavailScore.audit.dimensions[0].status).toBe('unavailable');
+		expect(unavailScore.audit.dimensions[1].status).toBe('not collected');
+		expect(unavailScore.tabs.find((t) => t.id === 'audit')?.source).toBe('unavailable');
+
+		const compared = applyCapabilityResult(
+			live,
+			makeResult('report-browser', 'extent.report/v1', {
+				schema: 'extent.report/v1',
+				ok: true,
+				serviceName: 'python-clean-architecture',
+				comparison: {
+					summary: 'Before vs after: 2 comparable measured dimension(s).',
+					loadSummary: 'Throughput 50.0 -> 49.5 RPS',
+					deltas: {
+						httpP95: {
+							before: { status: 'measured', value: 2.0, unit: 'milliseconds' },
+							after: { status: 'measured', value: 3.0, unit: 'milliseconds' },
+							comparable: true,
+							change: 1.0
+						},
+						frontendLcp: {
+							before: { status: '' },
+							after: { status: 'measured', value: 100, unit: 'milliseconds' },
+							comparable: false
+						}
+					}
+				}
+			})
+		);
+		expect(compared.comparisonMeasured).toBe(true);
+		expect(compared.comparison.deltas).toHaveLength(1);
+		expect(compared.comparison.deltas[0].measurement).toBe('httpP95');
+		expect(compared.comparison.deltas[0].before).toBe('2.0 ms');
+		expect(compared.comparison.deltas[0].after).toBe('3.0 ms');
+		expect(compared.comparison.deltas[0].change).toBe('+1.0 ms');
+		expect(compared.comparison.deltas[0].ratio).toBeCloseTo(0.5);
+
+		const withRoutes = applyCapabilityResult(
+			live,
+			makeResult('report-browser', 'extent.report/v1', {
+				schema: 'extent.report/v1',
+				ok: true,
+				serviceName: 'python-clean-architecture',
+				routes: [
+					{ route: '/api/tasks', method: 'GET', p50Ms: 1.5, p95Ms: 4.2, p99Ms: 6.1, rps: 25, requests: 50, source: 'prometheus', status: 'measured' },
+					{ route: '/health', method: 'GET', p50Ms: 0.5, p95Ms: 1.2, p99Ms: 2.0, rps: 10, requests: 20, source: 'prometheus', status: 'measured' }
+				]
+			})
+		);
+		expect(withRoutes.routes).toHaveLength(2);
+		expect(withRoutes.routeLatencies).toHaveLength(2);
+		expect(withRoutes.routeLatencies[0].route).toBe('GET /api/tasks');
 	});
 });

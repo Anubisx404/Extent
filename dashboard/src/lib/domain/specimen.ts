@@ -5,8 +5,12 @@ export const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 export const SPECIMEN_DASHBOARD: DashboardData = {
 	dataOrigin: 'specimen',
 	cpuMeasured: true,
+	hostCpuMeasured: true,
+	containerCpuMeasured: true,
 	poolMeasured: true,
 	latencyMeasured: true,
+	soakMeasured: true,
+	comparisonMeasured: true,
 	signalStatus: {
 		prometheus: 'measured',
 		tempo: 'measured',
@@ -100,6 +104,20 @@ export const SPECIMEN_DASHBOARD: DashboardData = {
 		{ route: 'GET /api/v1/inventory', throughput: '850 rps', p95Latency: '12.1 ms', diagnosticTrace: 'redis.cache_hit', status: 'measured' },
 		{ route: 'GET /health', throughput: '24 rps', p95Latency: '3.0 ms', diagnosticTrace: 'health_check', status: 'measured' }
 	],
+	routes: [
+		{ route: '/api/orders/{id}', method: 'GET', p50Ms: 38.0, p95Ms: 412.6, p99Ms: 684.0, dbP95Ms: 287.0, rps: 142, requests: 4200, source: 'prometheus', status: 'measured' },
+		{ route: '/api/orders', method: 'GET', p50Ms: 18.0, p95Ms: 128.0, p99Ms: 210.0, dbP95Ms: 41.0, rps: 310, requests: 9300, source: 'prometheus', status: 'measured' },
+		{ route: '/api/v1/inventory', method: 'GET', p50Ms: 4.2, p95Ms: 12.1, p99Ms: 22.4, dbP95Ms: 0, rps: 850, requests: 25500, source: 'prometheus', status: 'measured' },
+		{ route: '/health', method: 'GET', p50Ms: 1.1, p95Ms: 3.0, p99Ms: 5.2, dbP95Ms: 0, rps: 24, requests: 720, source: 'prometheus', status: 'measured' }
+	],
+	discoveredRoutes: [
+		{ method: 'GET', path: '/api/orders/{id}', file: 'handlers/orders.go' },
+		{ method: 'GET', path: '/api/orders', file: 'handlers/orders.go' },
+		{ method: 'GET', path: '/api/v1/inventory', file: 'handlers/inventory.go' },
+		{ method: 'GET', path: '/health', file: 'handlers/health.go' }
+	],
+	logs: [],
+	logAnomalies: [],
 	traceId: TRACE_ID,
 	spans: [
 		{ name: 'GET /api/orders/{id}', kind: 'root', spanKind: 'server', durationMs: 412.6, traceId: TRACE_ID, spanId: '00f067aa0ba902b7', context: 'GET /api/orders/{id} · 200' },
@@ -126,7 +144,17 @@ export const SPECIMEN_DASHBOARD: DashboardData = {
 		duration: '2m0s',
 		concurrency: 8,
 		requests: 9600,
+		failedRequests: 0,
+		errorRatePct: 1.88,
 		throughput: '80.0 rps',
+		latency: {
+			minMs: 2.1,
+			meanMs: 42.6,
+			p50Ms: 14.2,
+			p95Ms: 412.6,
+			p99Ms: 684.0,
+			maxMs: 912.4
+		},
 		classCounts: [
 			{ label: '2xx', count: 9420, kind: 'accent' },
 			{ label: '4xx', count: 120, kind: 'hatch' },
@@ -154,6 +182,11 @@ export const SPECIMEN_DASHBOARD: DashboardData = {
 		headroomPct: '99.86%',
 		threshold: 10000,
 		cardinalityScore: 100,
+		cardinalityMeasured: true,
+		scoreMeasured: true,
+		scoreComplete: true,
+		scoreCoverage: 1,
+		scoreSummary: '4/4 conformance dimensions verified.',
 		findings: [],
 		labels: [
 			{ key: 'service.name', shortName: 'service', distinctCount: 5, cardinalityLabel: '5 distinct values', storageType: 'Indexed Label', verdict: 'measured' },

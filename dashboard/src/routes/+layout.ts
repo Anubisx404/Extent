@@ -20,7 +20,8 @@ export const load: LayoutLoad = async ({ fetch }) => {
 			return {
 				workspace: hydrated.workspace,
 				specimen,
-				extentStatus: hydrated.extentStatus
+				extentStatus: hydrated.extentStatus,
+				localTelemetry: hydrated.localTelemetry
 			};
 		}
 	} catch {}
@@ -41,6 +42,7 @@ export const load: LayoutLoad = async ({ fetch }) => {
 	return {
 		workspace: buildLiveWorkspaceBase('extent'),
 		specimen,
-		extentStatus: fallbackStatus
+		extentStatus: fallbackStatus,
+		localTelemetry: null
 	};
 };

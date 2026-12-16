@@ -4,21 +4,35 @@
 
 	interface Props {
 		frontend?: FrontendVitalsData;
+		selectedRoute?: string | null;
 	}
 
-	let { frontend }: Props = $props();
+	let { frontend, selectedRoute = null }: Props = $props();
+
+	const probedPath = $derived.by(() => {
+		if (!frontend?.url) return '';
+		try {
+			return new URL(frontend.url).pathname || '/';
+		} catch {
+			return frontend.url;
+		}
+	});
+
+	const routeDiffers = $derived(
+		Boolean(frontend?.status === 'measured' && selectedRoute && probedPath && selectedRoute !== probedPath)
+	);
 
 	const metrics = $derived.by(() => {
 		const f = frontend;
 		const measured = f?.status === 'measured';
 		return [
-			{ key: 'ttfb', label: 'TTFB', target: '< 800ms', val: measured ? `${f!.ttfbMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.ttfbMs / 800) * 100) : 0, verdict: f?.budgets?.ttfb ?? 'missing' },
-			{ key: 'fcp', label: 'FCP', target: '< 1800ms', val: measured ? `${f!.fcpMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.fcpMs / 1800) * 100) : 0, verdict: f?.budgets?.fcp ?? 'missing' },
-			{ key: 'lcp', label: 'LCP', target: '< 2500ms', val: measured ? `${f!.lcpMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.lcpMs / 2500) * 100) : 0, verdict: f?.budgets?.lcp ?? 'missing' },
-			{ key: 'inp', label: 'INP', target: '< 200ms', val: measured ? `${f!.inpMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.inpMs / 200) * 100) : 0, verdict: f?.budgets?.inp ?? 'missing' },
-			{ key: 'cls', label: 'CLS', target: '< 0.10', val: measured ? f!.cls.toFixed(3) : '—', pct: measured ? Math.min(100, (f!.cls / 0.1) * 100) : 0, verdict: f?.budgets?.cls ?? 'missing' },
-			{ key: 'tbt', label: 'TBT', target: '< 200ms', val: measured ? `${f!.tbtMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.tbtMs / 200) * 100) : 0, verdict: f?.budgets?.tbt ?? 'missing' },
-			{ key: 'hydration', label: 'HYDRATION', target: '< 500ms', val: measured ? `${f!.hydrationMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.hydrationMs / 500) * 100) : 0, verdict: f?.budgets?.hydration ?? 'missing' }
+			{ key: 'ttfb', label: 'TTFB', fullName: 'Time to First Byte', target: '< 800ms', val: measured ? `${f!.ttfbMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.ttfbMs / 800) * 100) : 0, verdict: f?.budgets?.ttfb ?? 'missing' },
+			{ key: 'fcp', label: 'FCP', fullName: 'First Contentful Paint', target: '< 1800ms', val: measured ? `${f!.fcpMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.fcpMs / 1800) * 100) : 0, verdict: f?.budgets?.fcp ?? 'missing' },
+			{ key: 'lcp', label: 'LCP', fullName: 'Largest Contentful Paint', target: '< 2500ms', val: measured ? `${f!.lcpMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.lcpMs / 2500) * 100) : 0, verdict: f?.budgets?.lcp ?? 'missing' },
+			{ key: 'inp', label: 'INP', fullName: 'Interaction to Next Paint', target: '< 200ms', val: measured ? `${f!.inpMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.inpMs / 200) * 100) : 0, verdict: f?.budgets?.inp ?? 'missing' },
+			{ key: 'cls', label: 'CLS', fullName: 'Cumulative Layout Shift', target: '< 0.10', val: measured ? f!.cls.toFixed(3) : '—', pct: measured ? Math.min(100, (f!.cls / 0.1) * 100) : 0, verdict: f?.budgets?.cls ?? 'missing' },
+			{ key: 'tbt', label: 'TBT', fullName: 'Total Blocking Time', target: '< 200ms', val: measured ? `${f!.tbtMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.tbtMs / 200) * 100) : 0, verdict: f?.budgets?.tbt ?? 'missing' },
+			{ key: 'hydration', label: 'HYDRATION', fullName: 'Client Hydration Time', target: '< 500ms', val: measured ? `${f!.hydrationMs.toFixed(0)} ms` : '—', pct: measured ? Math.min(100, (f!.hydrationMs / 500) * 100) : 0, verdict: f?.budgets?.hydration ?? 'missing' }
 		];
 	});
 
@@ -32,6 +46,18 @@
 <div class="vitals-wrap">
 	{#if frontend?.status !== 'measured'}
 		<p class="hint mono">Browser Core Web Vitals not collected yet. Run <strong>extent report --browser</strong> with a target URL.</p>
+	{:else}
+		<p class="hint mono">
+			Probed HTML page: <strong>{frontend.url || '/'}</strong>
+			{#if frontend.browser} · {frontend.browser}{/if}
+			· {frontend.longTaskCount} long task(s)
+			{#if frontend.hydrationSource} · hydration mark: {frontend.hydrationSource}{/if}
+		</p>
+		{#if routeDiffers}
+			<p class="hint mono">
+				Note: Selected route <strong>{selectedRoute}</strong> is tracked in Layers 2 & 6; Browser Web Vitals only apply to the probed HTML page ({probedPath}).
+			</p>
+		{/if}
 	{/if}
 	<div class="vitals-grid">
 		{#each metrics as m}
@@ -40,6 +66,7 @@
 					<span class="micro-label">{m.label}</span>
 					<StatusChip status={chipStatus(m.verdict)} />
 				</div>
+				<div class="vital-name">{m.fullName}</div>
 				<div class="vital-val display">{m.val}</div>
 				<div class="bar-track"><div class="bar-fill" class:warn={m.verdict === 'poor' || m.verdict === 'needs-improvement'} style:width="{m.pct}%"></div></div>
 				<div class="vital-foot mono"><span>Budget {m.target}</span><span>{m.verdict}</span></div>
@@ -72,6 +99,13 @@
 		justify-content: space-between;
 		align-items: center;
 		gap: 6px;
+	}
+
+	.vital-name {
+		font-size: 11px;
+		color: var(--ink-2);
+		margin-top: 4px;
+		line-height: 1.25;
 	}
 
 	.vital-val {

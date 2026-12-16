@@ -11,9 +11,28 @@
 	import NetworkTimingStrip from '$lib/components/charts/NetworkTimingStrip.svelte';
 	import FullStackLayersGrid from '$lib/components/charts/FullStackLayersGrid.svelte';
 	import PercentilesPanel from '$lib/components/charts/PercentilesPanel.svelte';
+	import RouteSwitcher from '$lib/components/interactive/RouteSwitcher.svelte';
+	import JourneyWaterfall from '$lib/components/charts/JourneyWaterfall.svelte';
 
 	const ctrl = useDashboard();
 	const d = $derived(ctrl.activeData);
+	const activeRoute = $derived(
+		ctrl.selectedRoute ? d.routes.find((r) => r.route === ctrl.selectedRoute) ?? null : null
+	);
+	const displayPath = $derived(
+		activeRoute ? (activeRoute.method ? `${activeRoute.method} ${activeRoute.route}` : activeRoute.route) : d.slowestPath
+	);
+	const displayHttpMs = $derived(activeRoute ? activeRoute.p95Ms : d.httpP95Ms);
+	const displayDbMs = $derived(activeRoute && activeRoute.dbP95Ms !== undefined ? activeRoute.dbP95Ms : d.dbP95Ms);
+	const displayPercentiles = $derived.by(() => {
+		if (!activeRoute) return d.percentiles;
+		return [
+			{ label: 'P50 LATENCY', value: activeRoute.p50Ms !== undefined ? `${activeRoute.p50Ms.toFixed(1)} ms` : '—', delta: activeRoute.route },
+			{ label: 'P95 LATENCY', value: `${activeRoute.p95Ms.toFixed(1)} ms`, delta: activeRoute.route },
+			{ label: 'P99 LATENCY', value: activeRoute.p99Ms !== undefined ? `${activeRoute.p99Ms.toFixed(1)} ms` : '—', delta: activeRoute.route },
+			{ label: 'THROUGHPUT', value: activeRoute.rps !== undefined ? `${activeRoute.rps.toFixed(1)} rps` : `${activeRoute.requests ?? 1} req`, delta: activeRoute.source ?? 'telemetry' }
+		];
+	});
 </script>
 
 <PageHeader
@@ -25,8 +44,9 @@
 
 <div class="board">
 	<BoardPanel title="Latency" figure="Fig. 1 — p95 on a log scale" span={8}>
-		<div class="path mono">{d.slowestPath}</div>
-		<LatencyRulerLive httpMs={d.httpP95Ms} dbMs={d.dbP95Ms} measured={d.latencyMeasured} />
+		<RouteSwitcher routes={d.routes} slowestPath={d.slowestPath} httpP95Ms={d.httpP95Ms} />
+		<div class="path mono">{displayPath}</div>
+		<LatencyRulerLive httpMs={displayHttpMs} dbMs={displayDbMs} measured={d.latencyMeasured || Boolean(activeRoute)} />
 
 		<h3 class="section-heading">Measurements</h3>
 		{#if d.measurements.length === 0}
@@ -60,7 +80,13 @@
 	</BoardPanel>
 
 	<BoardPanel title="CPU pressure" figure="Fig. 4 — 1 cell = 1%" span={4}>
-		<CpuWaffleLive containerPct={d.containerCpu} hostPct={d.hostCpu} measured={d.cpuMeasured} />
+		<CpuWaffleLive
+			containerPct={d.containerCpu}
+			hostPct={d.hostCpu}
+			measured={d.cpuMeasured}
+			containerMeasured={d.containerCpuMeasured}
+			hostMeasured={d.hostCpuMeasured}
+		/>
 		<h3 class="section-heading">Saturation · Fig. 5</h3>
 		<PoolSlotsLive
 			active={d.pool.active}
@@ -72,26 +98,32 @@
 			<KpiTile label="Pool active" value={d.poolMeasured ? d.pool.active : '—'} />
 			<KpiTile label="Pool idle" value={d.poolMeasured ? d.pool.idle : '—'} />
 			<KpiTile label="Pool waiting" value={d.poolMeasured ? d.pool.waiting : '—'} />
-			<KpiTile label="HTTP 429" value={d.pool.http429} />
-			<KpiTile label="Queue lag" value={d.pool.queueLag} />
-			<KpiTile label="Mem growth" value={d.pool.memGrowth} />
+			<KpiTile label="HTTP 429" value={d.poolMeasured ? d.pool.http429 : '—'} />
+			<KpiTile label="Queue lag" value={d.poolMeasured ? d.pool.queueLag : '—'} />
+			<KpiTile label="Mem growth" value={d.poolMeasured ? d.pool.memGrowth : '—'} />
 		</div>
 	</BoardPanel>
 </div>
 
 <div class="board">
-	<BoardPanel title="Percentiles & route latency" figure="Fig. 1b — P50 / P95 / P99 distribution" span={12}>
-		<PercentilesPanel percentiles={d.percentiles} routeLatencies={d.routeLatencies} />
+	<BoardPanel title="Percentiles & route latency" figure="Fig. 1b — P50 / P95 / P99 distribution (click row to inspect)" span={12}>
+		<PercentilesPanel
+			percentiles={displayPercentiles}
+			routeLatencies={d.routeLatencies}
+			onSelectRoute={(route) => ctrl.selectRoute(route)}
+		/>
 	</BoardPanel>
 
 	<BoardPanel title="Browser Core Web Vitals (Layer 7)" figure="Chromium CDP PerformanceObserver" span={12}>
-		<WebVitalsStrip frontend={d.layers?.frontend} />
+		<WebVitalsStrip frontend={d.layers?.frontend} selectedRoute={ctrl.selectedRoute} />
 	</BoardPanel>
 
 	<BoardPanel title="Network & Edge (Layer 2) & Full-Stack Layers" figure="DNS · TCP · TLS · Cache · 8-Layer Coverage" span={12}>
 		<NetworkTimingStrip network={d.layers?.networkEdge} />
 		<h3 class="section-heading">8-Layer Coverage</h3>
 		<FullStackLayersGrid layers={d.layers} />
+		<h3 class="section-heading">End-to-End Journey Waterfall (Layer 8)</h3>
+		<JourneyWaterfall endToEnd={d.layers?.endToEnd} />
 	</BoardPanel>
 </div>
 

@@ -30,17 +30,21 @@
 		<ExtentRunner />
 
 		<h3 class="section-heading">Query provenance</h3>
-		<DataTable
-			compact={true}
-			columns={[
-				{ key: 'source', label: 'SOURCE', kind: 'mono' },
-				{ key: 'status', label: 'STATUS', kind: 'chip' },
-				{ key: 'window', label: 'WINDOW', kind: 'mono' },
-				{ key: 'query', label: 'QUERY', kind: 'mono' },
-				{ key: 'retrieved', label: 'RETRIEVED', kind: 'num' }
-			]}
-			rows={d.methods.queries}
-		/>
+		{#if d.methods.queries.length === 0}
+			<p class="empty">No Prometheus, Tempo, or Loki provenance queries executed yet.</p>
+		{:else}
+			<DataTable
+				compact={true}
+				columns={[
+					{ key: 'source', label: 'SOURCE', kind: 'mono' },
+					{ key: 'status', label: 'STATUS', kind: 'chip' },
+					{ key: 'window', label: 'WINDOW', kind: 'mono' },
+					{ key: 'query', label: 'QUERY', kind: 'mono' },
+					{ key: 'retrieved', label: 'RETRIEVED', kind: 'num' }
+				]}
+				rows={d.methods.queries}
+			/>
+		{/if}
 	</BoardPanel>
 
 	<BoardPanel title="Status vocabulary" figure="Used on every tab" span={4}>
@@ -116,5 +120,11 @@
 	.code {
 		font-size: 24px;
 		font-weight: 600;
+	}
+
+	.empty {
+		margin: 0;
+		font-size: 13px;
+		color: var(--ink-2);
 	}
 </style>

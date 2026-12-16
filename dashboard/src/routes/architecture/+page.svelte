@@ -6,6 +6,7 @@
 	import WorkflowDiagram from '$lib/components/charts/WorkflowDiagram.svelte';
 	import ComponentsDiagram from '$lib/components/charts/ComponentsDiagram.svelte';
 	import RuntimeDiagram from '$lib/components/charts/RuntimeDiagram.svelte';
+	import TelemetryStackMatrix from '$lib/components/charts/TelemetryStackMatrix.svelte';
 
 	const ctrl = useDashboard();
 	const d = $derived(ctrl.activeData);
@@ -40,6 +41,10 @@
 				</li>
 			{/each}
 		</ul>
+	</BoardPanel>
+
+	<BoardPanel title="Telemetry Stack Pillars" figure="OpenTelemetry · Loki · Mimir/Prometheus · Tempo · Grafana" span={12}>
+		<TelemetryStackMatrix data={d} localTelemetry={ctrl.localTelemetry} />
 	</BoardPanel>
 
 	<BoardPanel title="LGTM stack daemons" figure="Container inventory" span={7}>
@@ -97,6 +102,7 @@
 		border: 1px solid var(--ink);
 		font-size: 11.5px;
 		line-height: 1.65;
-		overflow-x: auto;
+		max-height: 360px;
+		overflow: auto;
 	}
 </style>

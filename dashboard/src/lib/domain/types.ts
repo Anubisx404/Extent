@@ -81,6 +81,52 @@ export interface RouteLatencyRow {
 	status: SourceStatus;
 }
 
+export interface RouteDetail {
+	route: string;
+	method?: string;
+	p50Ms?: number;
+	p95Ms: number;
+	p99Ms?: number;
+	dbP95Ms?: number;
+	rps?: number;
+	requests?: number;
+	errorRate?: number;
+	source?: string;
+	status: SourceStatus;
+}
+
+export interface DiscoveredRoute {
+	method: string;
+	path: string;
+	file: string;
+}
+
+export interface LogEventRow {
+	serviceName?: string;
+	level: string;
+	traceId?: string;
+	spanId?: string;
+	requestId?: string;
+	message: string;
+	problem?: string;
+}
+
+export interface LocalTelemetryStatus {
+	running: boolean;
+	startedAt?: string;
+	otlpUrl: string;
+	prometheusUrl: string;
+	tempoUrl: string;
+	lokiUrl: string;
+	spansAccepted: number;
+	metricsAccepted: number;
+	logsAccepted: number;
+	hostCpuPct: number;
+	services: string[];
+	routes: string[];
+	error?: string;
+}
+
 export interface PercentileKpi {
 	label: string;
 	value: string;
@@ -129,6 +175,7 @@ export interface ConformanceDimension {
 	title: string;
 	percent: number;
 	subtitle: string;
+	status?: SourceStatus;
 }
 
 export interface ProvenanceQueryRow {
@@ -252,6 +299,7 @@ export interface FrontendVitalsData {
 	status: SourceStatus | string;
 	source: string;
 	url?: string;
+	browser?: string;
 	ttfbMs: number;
 	fcpMs: number;
 	lcpMs: number;
@@ -262,6 +310,26 @@ export interface FrontendVitalsData {
 	hydrationSource?: string;
 	longTaskCount: number;
 	budgets: Record<string, string>;
+}
+
+export interface JourneyStepData {
+	name: string;
+	method: string;
+	url: string;
+	statusCode: number;
+	durationMs: number;
+	ok: boolean;
+	error?: string;
+}
+
+export interface JourneyWaterfallSpan {
+	name: string;
+	layer: string;
+	traceId: string;
+	startOffsetMs: number;
+	durationMs: number;
+	exclusiveMs: number;
+	status: string;
 }
 
 export interface ApdexData {
@@ -280,6 +348,7 @@ export interface LayerMetricsData {
 		cpuUtilizationPct?: number;
 		cpuStealPct?: number;
 		loadAvg1m?: number;
+		rssBytes?: number;
 		containerCpuCores?: number;
 		containerCpuUtilPct?: number;
 		ioWaitPct?: number;
@@ -288,12 +357,15 @@ export interface LayerMetricsData {
 	networkEdge?: NetworkEdgeData;
 	databaseStorage?: {
 		status: string;
+		queryP50Ms?: number;
 		queryP95Ms?: number;
 		queryP99Ms?: number;
 		planTimeMs?: number;
 		execTimeMs?: number;
 		bufferHitRatio?: number;
 		lockWaits?: number;
+		poolActive?: number;
+		poolMax?: number;
 		poolUtilizationPct?: number;
 		objectStorageMbs?: number;
 		dbShare?: number;
@@ -331,6 +403,9 @@ export interface LayerMetricsData {
 		status: string;
 		journeyName?: string;
 		journeyDurationMs?: number;
+		traceId?: string;
+		steps?: JourneyStepData[];
+		waterfall?: JourneyWaterfallSpan[];
 		apdex?: ApdexData;
 	};
 }
@@ -390,8 +465,12 @@ export interface CardinalityFinding {
 export interface DashboardData {
 	dataOrigin: 'live-workspace' | 'live-cli' | 'report-file' | 'specimen';
 	cpuMeasured: boolean;
+	hostCpuMeasured: boolean;
+	containerCpuMeasured: boolean;
 	poolMeasured: boolean;
 	latencyMeasured: boolean;
+	soakMeasured: boolean;
+	comparisonMeasured: boolean;
 	signalStatus: SignalStatusMap;
 	projectMeta: ProjectMeta;
 	verifyChecks: VerifyCheckItem[];
@@ -425,6 +504,10 @@ export interface DashboardData {
 	metricEvidence: MetricEvidenceRow[];
 	percentiles: PercentileKpi[];
 	routeLatencies: RouteLatencyRow[];
+	routes: RouteDetail[];
+	discoveredRoutes: DiscoveredRoute[];
+	logs: LogEventRow[];
+	logAnomalies: LogEventRow[];
 	traceId: string;
 	spans: SpanItem[];
 	traceExamples: TraceExample[];
@@ -435,10 +518,23 @@ export interface DashboardData {
 		duration: string;
 		concurrency: number;
 		requests: number;
+		failedRequests?: number;
+		errorRatePct?: number;
+		correlationId?: string;
 		throughput: string;
+		latency?: {
+			minMs: number;
+			meanMs: number;
+			p50Ms: number;
+			p95Ms: number;
+			p99Ms: number;
+			maxMs: number;
+		};
+		checks?: { name: string; ok: boolean; status: string; detail: string }[];
 		classCounts: { label: string; count: number; kind: 'accent' | 'hatch' | 'ink' }[];
 		statusCodes: SoakStatusRow[];
 		baselineNote: string;
+		regressionDetected?: boolean;
 	};
 	comparison: {
 		summary: string;
@@ -446,10 +542,15 @@ export interface DashboardData {
 		deltas: ComparisonDeltaRow[];
 	};
 	audit: {
-		indexedLabelsCount: number;
-		headroomPct: string;
+		indexedLabelsCount: number | null;
+		headroomPct: string | null;
 		threshold: number;
 		cardinalityScore: number;
+		cardinalityMeasured: boolean;
+		scoreMeasured: boolean;
+		scoreComplete: boolean;
+		scoreCoverage: number;
+		scoreSummary: string;
 		findings: CardinalityFinding[];
 		labels: CardinalityLabel[];
 		dimensions: ConformanceDimension[];

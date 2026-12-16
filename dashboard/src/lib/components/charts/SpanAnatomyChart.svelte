@@ -6,22 +6,39 @@
 	const ctrl = useDashboard();
 	const topSpans = $derived(spans.slice(0, 5));
 	const maxMs = $derived(topSpans[0]?.durationMs ?? 1);
+
+	function inspectSpan(sp: SpanItem) {
+		if (ctrl.viewMode === 'specimen') {
+			ctrl.openOverlay('span_dossier');
+			return;
+		}
+		ctrl.openCustomDossier({
+			id: 'span_dossier',
+			eyebrow: `OTEL SPAN · ${sp.spanKind.toUpperCase()}`,
+			title: sp.name,
+			rows: [
+				{ label: 'DURATION', value: `${sp.durationMs.toFixed(2)} ms` },
+				{ label: 'TRACE ID', value: sp.traceId },
+				{ label: 'SPAN ID', value: sp.spanId },
+				{ label: 'CONTEXT', value: sp.context }
+			]
+		});
+	}
 </script>
 
 <div class="anatomy">
 	{#if topSpans.length === 0}
 		<p class="empty">No span anatomy recorded yet. Run extent report with Tempo to inspect span breakdown.</p>
 	{:else}
-		<div class="caption mono">trace {topSpans[0].traceId.slice(0, 12)}… · {topSpans.length} spans · click database span for OTel dossier</div>
+		<div class="caption mono">trace {topSpans[0].traceId.slice(0, 12)}… · {topSpans.length} spans · click any span for OTel dossier</div>
 
 		<div class="rows">
 			{#each topSpans as sp}
 				{@const share = Math.max(2, (sp.durationMs / maxMs) * 100)}
 				<button
 					type="button"
-					class="row"
-					class:clickable={sp.clickable}
-					onclick={() => sp.clickable && ctrl.openOverlay('span_dossier')}
+					class="row clickable"
+					onclick={() => inspectSpan(sp)}
 				>
 					<span class="name mono">{sp.name}</span>
 					<span class="bar-area">

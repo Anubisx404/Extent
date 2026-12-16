@@ -4,22 +4,12 @@
 
 	const ctrl = useDashboard();
 
-	let service = $state(ctrl.activeData.serviceName || 'checkout');
-	let windowVal = $state('30m');
-	let targetUrl = $state('');
-	let soak = $state('1s');
-	let concurrency = $state(2);
-	let profile = $state('full');
-	let prometheus = $state('http://localhost:9090');
-	let tempo = $state('');
-	let loki = $state('');
-
 	let pendingMutation = $state<{ cap: ExtentCapabilityId; label: string } | null>(null);
 
 	const groups: {
 		title: string;
 		mutating?: boolean;
-		items: { cap: ExtentCapabilityId; label: string; local?: boolean }[];
+		items: { cap: ExtentCapabilityId; label: string; local?: boolean; browser?: boolean }[];
 	}[] = [
 		{
 			title: 'Discover',
@@ -35,7 +25,7 @@
 			items: [
 				{ cap: 'report', label: 'extent report (LGTM)' },
 				{ cap: 'report', label: 'extent report --local', local: true },
-				{ cap: 'report-browser', label: 'extent report --browser', local: true },
+				{ cap: 'report-browser', label: 'extent report --browser', browser: true },
 				{ cap: 'baseline', label: 'extent baseline --local', local: true },
 				{ cap: 'smoke', label: 'extent smoke', local: true }
 			]
@@ -44,6 +34,7 @@
 			title: 'Audit & Verify',
 			items: [
 				{ cap: 'verify', label: 'extent verify' },
+				{ cap: 'verify', label: 'extent verify --local', local: true },
 				{ cap: 'doctor', label: 'extent doctor' },
 				{ cap: 'score', label: 'extent score' },
 				{ cap: 'cardinality', label: 'extent cardinality' },
@@ -65,35 +56,74 @@
 		}
 	];
 
-	function buildPayload(local?: boolean, confirm?: boolean): CliRunPayload {
+	function cleanStr(value: unknown): string {
+		return value == null ? '' : String(value).trim();
+	}
+
+	function buildPayload(item?: { local?: boolean; browser?: boolean }, confirm?: boolean): CliRunPayload {
+		const cfg = ctrl.runnerConfig;
+		const rawRate = cleanStr(cfg.rate);
+		const parsedRate = rawRate !== '' ? Number(rawRate) : undefined;
+		const useLocal = item?.browser ? !ctrl.localTelemetry?.running : item?.local;
 		return {
-			service: service.trim() || undefined,
-			window: windowVal.trim() || undefined,
-			url: targetUrl.trim() || undefined,
-			local,
-			soak: local ? soak : undefined,
-			concurrency: local ? Number(concurrency) : undefined,
-			profile,
-			prometheus: prometheus.trim() || undefined,
-			tempo: tempo.trim() || undefined,
-			loki: loki.trim() || undefined,
+			service: cleanStr(cfg.service) || undefined,
+			window: cleanStr(cfg.windowVal) || undefined,
+			url: cleanStr(cfg.targetUrl) || undefined,
+			local: useLocal,
+			browser: item?.browser,
+			soak: useLocal || item?.browser ? cleanStr(cfg.soak) || undefined : undefined,
+			concurrency: useLocal || item?.browser ? Number(cfg.concurrency) : undefined,
+			rate: parsedRate !== undefined && Number.isFinite(parsedRate) ? parsedRate : undefined,
+			compare: cleanStr(cfg.compare) || undefined,
+			journey: cleanStr(cfg.journey) || undefined,
+			apdexT: cleanStr(cfg.apdexT) || undefined,
+			profile: cfg.profile,
+			prometheus: cleanStr(cfg.prometheus) || undefined,
+			tempo: cleanStr(cfg.tempo) || undefined,
+			loki: cleanStr(cfg.loki) || undefined,
 			confirm
 		};
 	}
 
-	async function handleClick(item: { cap: ExtentCapabilityId; label: string; local?: boolean }, mutating?: boolean) {
+	async function handleClick(item: { cap: ExtentCapabilityId; label: string; local?: boolean; browser?: boolean }, mutating?: boolean) {
+		ctrl.saveRunnerConfig();
 		if (mutating) {
 			pendingMutation = { cap: item.cap, label: item.label };
 			return;
 		}
-		await ctrl.runCapability(item.cap, buildPayload(item.local, false));
+		await ctrl.runCapability(item.cap, buildPayload(item, false));
 	}
 
 	async function confirmMutation() {
 		if (!pendingMutation) return;
 		const cap = pendingMutation.cap;
 		pendingMutation = null;
-		await ctrl.runCapability(cap, buildPayload(false, true));
+		await ctrl.runCapability(cap, buildPayload(undefined, true));
+	}
+
+	async function handleTelemetryToggle() {
+		if (ctrl.localTelemetry?.running) {
+			await ctrl.stopLocalTelemetry();
+			return;
+		}
+		const st = await ctrl.startLocalTelemetry();
+		if (st && st.running) {
+			ctrl.runnerConfig.prometheus = st.prometheusUrl;
+			ctrl.runnerConfig.tempo = st.tempoUrl;
+			ctrl.runnerConfig.loki = st.lokiUrl;
+			ctrl.saveRunnerConfig();
+		}
+	}
+
+	function pickEndpointPath(routePath: string) {
+		const rawBase = ctrl.runnerConfig.targetUrl.trim() || 'http://127.0.0.1:5055/';
+		try {
+			const parsed = new URL(rawBase);
+			ctrl.runnerConfig.targetUrl = `${parsed.origin}${routePath}`;
+		} catch {
+			ctrl.runnerConfig.targetUrl = `http://127.0.0.1:5055${routePath}`;
+		}
+		ctrl.saveRunnerConfig();
 	}
 
 	function formatConsoleLines(): string[] {
@@ -107,8 +137,10 @@
 		if (!res) {
 			return ['Ready. Click any Extent command above to execute and hydrate all dashboard tabs.'];
 		}
-		const body = res.stdout || res.stderr || '(no output)';
-		const lines = body.split('\n').slice(0, 12);
+		const body = [res.stdout, res.stderr ? `stderr:\n${res.stderr}` : '']
+			.filter(Boolean)
+			.join('\n') || '(no output)';
+		const lines = body.split('\n');
 		return [
 			`$ ${res.command}  [exit ${res.exitCode} · ${res.durationMs}ms · ${res.schema ?? 'text'}]`,
 			...lines
@@ -117,30 +149,93 @@
 </script>
 
 <div class="runner">
-	<div class="config-grid">
+	<div class="telemetry-bar">
+		<div class="telemetry-meta">
+			<div class="micro-label">LOCAL TELEMETRY ENGINE (NO DOCKER)</div>
+			<div class="mono telemetry-sub">
+				{#if ctrl.localTelemetry?.running}
+					RUNNING · OTLP {ctrl.localTelemetry.otlpUrl} · Prom {ctrl.localTelemetry.prometheusUrl} · Tempo {ctrl.localTelemetry.tempoUrl} · Loki {ctrl.localTelemetry.lokiUrl}
+					· Spans {ctrl.localTelemetry.spansAccepted} · Metrics {ctrl.localTelemetry.metricsAccepted} · Logs {ctrl.localTelemetry.logsAccepted} · Host CPU {ctrl.localTelemetry.hostCpuPct.toFixed(1)}%
+				{:else}
+					STOPPED · Click Start to run embedded OTLP (:4318), Prometheus (:9090), Tempo (:3200), and Loki (:3100) locally.
+				{/if}
+			</div>
+		</div>
+		<div class="telemetry-actions">
+			<button type="button" class="cap-btn primary mono" disabled={ctrl.runningCapability !== null} onclick={ctrl.runAllEndpoints}>
+				{ctrl.runningCapability === 'run-all' ? 'Running All Endpoints…' : 'Run All Endpoints (Full Suite)'}
+			</button>
+			<button type="button" class="cap-btn mono" disabled={ctrl.telemetryBusy} onclick={handleTelemetryToggle}>
+				{ctrl.telemetryBusy
+					? 'Working…'
+					: ctrl.localTelemetry?.running
+						? 'Stop Local Telemetry'
+						: 'Start Local Telemetry'}
+			</button>
+			<button type="button" class="cap-btn mono" onclick={ctrl.refreshLocalTelemetry}>Refresh</button>
+		</div>
+	</div>
+
+	{#if ctrl.probedEndpoints.length > 0}
+		<div class="probed-strip mono">
+			Last Run All probed {ctrl.probedEndpoints.length} endpoints: {ctrl.probedEndpoints.join(' · ')}
+		</div>
+	{/if}
+
+	{#if ctrl.activeData.discoveredRoutes.length > 0}
+		<div class="quick-routes">
+			<span class="micro-label">Target endpoints ({ctrl.activeData.discoveredRoutes.length}):</span>
+			{#each ctrl.activeData.discoveredRoutes as r}
+				<button type="button" class="route-chip mono" onclick={() => pickEndpointPath(r.path)}>
+					{r.method} {r.path}
+				</button>
+			{/each}
+		</div>
+	{/if}
+
+	<div class="config-grid" oninput={ctrl.saveRunnerConfig} onchange={ctrl.saveRunnerConfig}>
 		<label class="field">
 			<span class="micro-label">Service</span>
-			<input class="mono" bind:value={service} placeholder="checkout" />
+			<input class="mono" bind:value={ctrl.runnerConfig.service} placeholder="checkout" />
 		</label>
 		<label class="field">
 			<span class="micro-label">Window</span>
-			<input class="mono" bind:value={windowVal} placeholder="30m" />
+			<input class="mono" bind:value={ctrl.runnerConfig.windowVal} placeholder="30m" />
 		</label>
 		<label class="field wide">
 			<span class="micro-label">Target URL (--local / smoke / verify)</span>
-			<input class="mono" bind:value={targetUrl} placeholder="http://127.0.0.1:4174" />
+			<input class="mono" bind:value={ctrl.runnerConfig.targetUrl} placeholder="http://127.0.0.1:5055/" />
 		</label>
 		<label class="field">
 			<span class="micro-label">Soak</span>
-			<input class="mono" bind:value={soak} placeholder="1s" />
+			<input class="mono" bind:value={ctrl.runnerConfig.soak} placeholder="2s" />
 		</label>
 		<label class="field">
 			<span class="micro-label">Concurrency</span>
-			<input class="mono" type="number" min="1" max="64" bind:value={concurrency} />
+			<input class="mono" type="number" min="1" max="64" bind:value={ctrl.runnerConfig.concurrency} />
+		</label>
+		<label class="field">
+			<span class="micro-label">Rate (RPS)</span>
+			<input class="mono" type="number" min="0" max="10000" bind:value={ctrl.runnerConfig.rate} placeholder="50" />
+		</label>
+		<label class="field">
+			<span class="micro-label">Compare</span>
+			<select class="mono" bind:value={ctrl.runnerConfig.compare}>
+				<option value="">none</option>
+				<option value="baseline">baseline</option>
+			</select>
+		</label>
+		<label class="field wide">
+			<span class="micro-label">Journey JSON (--journey)</span>
+			<input class="mono" bind:value={ctrl.runnerConfig.journey} placeholder="journey.json" />
+		</label>
+		<label class="field">
+			<span class="micro-label">Apdex T</span>
+			<input class="mono" bind:value={ctrl.runnerConfig.apdexT} placeholder="500ms" />
 		</label>
 		<label class="field">
 			<span class="micro-label">Profile</span>
-			<select class="mono" bind:value={profile}>
+			<select class="mono" bind:value={ctrl.runnerConfig.profile}>
 				<option value="full">full</option>
 				<option value="minimal">minimal</option>
 				<option value="high-cardinality-safe">high-cardinality-safe</option>
@@ -151,15 +246,15 @@
 		</label>
 		<label class="field wide">
 			<span class="micro-label">Prometheus URL</span>
-			<input class="mono" bind:value={prometheus} placeholder="http://localhost:9090" />
+			<input class="mono" bind:value={ctrl.runnerConfig.prometheus} placeholder="http://localhost:9090" />
 		</label>
 		<label class="field">
 			<span class="micro-label">Tempo URL</span>
-			<input class="mono" bind:value={tempo} placeholder="http://localhost:3200" />
+			<input class="mono" bind:value={ctrl.runnerConfig.tempo} placeholder="http://localhost:3200" />
 		</label>
 		<label class="field">
 			<span class="micro-label">Loki URL</span>
-			<input class="mono" bind:value={loki} placeholder="http://localhost:3100" />
+			<input class="mono" bind:value={ctrl.runnerConfig.loki} placeholder="http://localhost:3100" />
 		</label>
 	</div>
 
@@ -228,6 +323,51 @@
 		gap: 16px;
 	}
 
+	.telemetry-bar {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 12px;
+		flex-wrap: wrap;
+		padding: 10px 12px;
+		background: var(--paper);
+		border: 1.5px solid var(--ink);
+	}
+
+	.telemetry-meta {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.telemetry-sub {
+		font-size: 11px;
+		color: var(--ink-2);
+	}
+
+	.telemetry-actions {
+		display: flex;
+		gap: 8px;
+	}
+
+	.quick-routes {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.route-chip {
+		padding: 3px 8px;
+		font-size: 10.5px;
+		border: 1px solid var(--ink);
+		background: var(--paper);
+	}
+
+	.route-chip:hover {
+		background: var(--accent-soft);
+	}
+
 	.config-grid {
 		display: grid;
 		grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -276,6 +416,20 @@
 		font-size: 11px;
 		border: 1px solid var(--ink);
 		background: var(--paper);
+	}
+
+	.cap-btn.primary {
+		background: var(--chrome);
+		color: var(--accent);
+		font-weight: 600;
+	}
+
+	.probed-strip {
+		font-size: 11px;
+		color: var(--ink-2);
+		padding: 6px 10px;
+		background: var(--paper);
+		border: 1px solid var(--rule);
 	}
 
 	.cap-btn:hover:not(:disabled) {
@@ -350,8 +504,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
-		max-height: 220px;
-		overflow-y: auto;
+		max-height: 320px;
+		overflow: auto;
 	}
 
 	.con-line {

@@ -2,17 +2,25 @@
 	let {
 		containerPct = 0,
 		hostPct = 0,
-		measured = false
+		measured = false,
+		containerMeasured,
+		hostMeasured
 	}: {
 		containerPct?: number;
 		hostPct?: number;
 		measured?: boolean;
+		containerMeasured?: boolean;
+		hostMeasured?: boolean;
 	} = $props();
+
+	const hasContainer = $derived(containerMeasured ?? measured);
+	const hasHost = $derived(hostMeasured ?? measured);
+	const anyMeasured = $derived(hasContainer || hasHost);
 
 	const cells = Array.from({ length: 100 }, (_, i) => i);
 
-	function cellFilled(index: number, ratio: number): boolean {
-		if (!measured) return false;
+	function cellFilled(index: number, ratio: number, isItemMeasured: boolean): boolean {
+		if (!isItemMeasured) return false;
 		const rowFromBottom = 9 - Math.floor(index / 10);
 		const col = index % 10;
 		const cellOrder = rowFromBottom * 10 + col;
@@ -22,26 +30,34 @@
 
 <div class="waffle-wrap">
 	<div class="status-cap">
-		<span class="dot" class:active={measured}></span>
+		<span class="dot" class:active={anyMeasured}></span>
 		<span class="micro-label">
-			{measured ? 'PROMETHEUS · MEASURED' : 'NOT COLLECTED — RUN EXTENT REPORT'}
+			{#if hasContainer && hasHost}
+				PROMETHEUS · MEASURED
+			{:else if hasHost}
+				HOST CPU MEASURED · NO CONTAINERS
+			{:else if hasContainer}
+				CONTAINER CPU MEASURED
+			{:else}
+				NOT COLLECTED — RUN EXTENT REPORT
+			{/if}
 		</span>
 	</div>
 
 	<div class="waffles">
 		{#each [
-			{ label: 'Container', pct: containerPct },
-			{ label: 'Host', pct: hostPct }
+			{ label: 'Container', pct: containerPct, ok: hasContainer, emptyText: 'no container' },
+			{ label: 'Host', pct: hostPct, ok: hasHost, emptyText: '—' }
 		] as item}
 			<div class="waffle-col">
-				<div class="grid" aria-label="{item.label} CPU {measured ? Math.round(item.pct * 100) + '%' : 'not collected'}">
+				<div class="grid" aria-label="{item.label} CPU {item.ok ? Math.round(item.pct * 100) + '%' : item.emptyText}">
 					{#each cells as i}
-						<span class="cell" class:filled={cellFilled(i, item.pct)}></span>
+						<span class="cell" class:filled={cellFilled(i, item.pct, item.ok)}></span>
 					{/each}
 				</div>
 				<div class="waffle-foot">
 					<span class="micro-label">{item.label}</span>
-					<span class="pct display">{measured ? `${Math.round(item.pct * 100)}%` : '—'}</span>
+					<span class="pct display">{item.ok ? `${Math.round(item.pct * 100)}%` : item.emptyText}</span>
 				</div>
 			</div>
 		{/each}

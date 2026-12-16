@@ -2,49 +2,80 @@
 	import { useDashboard } from '$lib/state/dashboard.svelte';
 	import PageHeader from '$lib/components/shell/PageHeader.svelte';
 	import BoardPanel from '$lib/components/shell/BoardPanel.svelte';
+	import DataTable from '$lib/components/primitives/DataTable.svelte';
 	import StatusSwatch from '$lib/components/primitives/StatusSwatch.svelte';
 	import StatusChip from '$lib/components/primitives/StatusChip.svelte';
 
 	const ctrl = useDashboard();
 	const d = $derived(ctrl.activeData);
-	const levels = ['error', 'warn', 'info', 'other', 'anomalies'];
+
+	const levelCounts = $derived.by(() => {
+		const counts: Record<string, number> = { error: 0, warn: 0, info: 0, other: 0 };
+		for (const item of d.logs) {
+			const lvl = item.level.toLowerCase();
+			if (lvl.includes('err')) counts.error++;
+			else if (lvl.includes('warn')) counts.warn++;
+			else if (lvl.includes('info')) counts.info++;
+			else counts.other++;
+		}
+		return [
+			{ name: 'error', count: counts.error },
+			{ name: 'warn', count: counts.warn },
+			{ name: 'info', count: counts.info },
+			{ name: 'other', count: counts.other },
+			{ name: 'anomalies', count: d.logAnomalies.length }
+		];
+	});
 </script>
 
 <PageHeader
 	index="05"
 	title="Logs"
 	purpose="Error and warning anomalies and log events correlated with the target service."
-	meta="LOKI · {d.signalStatus.loki.toUpperCase()}"
+	meta="LOKI · {d.signalStatus.loki.toUpperCase()} · {d.logs.length} EVENTS"
 />
 
 <div class="board">
 	<BoardPanel title="Log levels" figure="Fig. 9 — 1 mark = 1 event" span={4}>
 		<ul class="levels">
-			{#each levels as lev}
+			{#each levelCounts as lev}
 				<li>
-					<span class="name">{lev}</span>
+					<span class="name">{lev.name}</span>
 					<span class="st">
 						<StatusSwatch status={d.signalStatus.loki} size={14} />
 						<span>{d.signalStatus.loki}</span>
 					</span>
-					<span class="dash display">—</span>
+					<span class="dash display">{d.signalStatus.loki === 'measured' ? lev.count : '—'}</span>
 				</li>
 			{/each}
 		</ul>
 		<p class="note">When Loki is unavailable or not collected, every level is a gap, not a zero.</p>
 	</BoardPanel>
 
-	<BoardPanel title="Error/Warning anomalies" figure="Grouped by problem" span={8}>
-		<div class="unavail-head">
-			<button type="button" class="chip-btn" onclick={() => ctrl.openOverlay('daemon_loki')}>
-				<StatusChip status={d.signalStatus.loki} />
-			</button>
-			<span>Loki status: {d.signalStatus.loki}. Start the stack (extent stack up) and run extent report with --loki.</span>
-		</div>
-		<pre class="cmd mono">{d.rerunCommand}</pre>
-		<p class="note">
-			Log events, levels and anomalies appear here once Loki answers. The rest of the report is unaffected.
-		</p>
+	<BoardPanel title="Correlated log stream & anomalies" figure="Trace-correlated Loki events" span={8}>
+		{#if d.logs.length > 0}
+			<DataTable
+				compact={true}
+				columns={[
+					{ key: 'level', label: 'LEVEL', kind: 'mono' },
+					{ key: 'traceId', label: 'TRACE ID', kind: 'mono' },
+					{ key: 'requestId', label: 'REQ ID', kind: 'mono' },
+					{ key: 'message', label: 'MESSAGE', kind: 'text' }
+				]}
+				rows={d.logs}
+			/>
+		{:else}
+			<div class="unavail-head">
+				<button type="button" class="chip-btn" onclick={() => ctrl.openOverlay('daemon_loki')}>
+					<StatusChip status={d.signalStatus.loki} />
+				</button>
+				<span>Loki status: {d.signalStatus.loki}. Start Local Telemetry (no Docker) or extent stack up, then run extent report.</span>
+			</div>
+			<pre class="cmd mono">{d.rerunCommand}</pre>
+			<p class="note">
+				Log events, levels and anomalies appear here once Loki or Local Telemetry answers.
+			</p>
+		{/if}
 	</BoardPanel>
 </div>
 

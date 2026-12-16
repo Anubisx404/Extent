@@ -11,7 +11,7 @@
 	import DossierModal from '$lib/components/interactive/DossierModal.svelte';
 
 	let { data, children }: { data: LayoutData; children: Snippet } = $props();
-	const ctrl = untrack(() => createDashboardContext(data.workspace, data.specimen));
+	const ctrl = untrack(() => createDashboardContext(data.workspace, data.specimen, data.localTelemetry));
 
 	function handleKeydown(e: KeyboardEvent) {
 		const target = e.target as HTMLElement | null;

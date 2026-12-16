@@ -26,6 +26,16 @@ test.describe('Extent Svalbard Control Plane', () => {
 		await expect(page).toHaveURL(/\/$/);
 	});
 
+	test('shows honest not-collected states on comparison and audit in live mode without specimen leaks', async ({ page }) => {
+		await page.goto('/comparison');
+		await expect(page.getByText('Not collected', { exact: false }).first()).toBeVisible();
+		await expect(page.getByText('412.6 ms')).toHaveCount(0);
+
+		await page.goto('/audit');
+		await expect(page.getByText('94/100')).toHaveCount(0);
+		await expect(page.getByText('NOT COLLECTED').first()).toBeVisible();
+	});
+
 	test('runs real extent report --local and reactively updates overview, measurements, and soak', async ({ page }) => {
 		await page.goto('/methods');
 
@@ -57,6 +67,7 @@ test.describe('Extent Svalbard Control Plane', () => {
 		await page.goto('/audit');
 		await page.getByRole('button', { name: 'Run extent cardinality' }).click();
 		await expect(page.locator('.cli-strip')).toContainText('extent.cardinality/v1', { timeout: 15000 });
+		await expect(page.locator('.cli-body')).toContainText('"score"');
 
 		await page.goto('/methods');
 		await page.getByRole('button', { name: 'extent apply', exact: true }).click();
@@ -104,10 +115,48 @@ test.describe('Extent Svalbard Control Plane', () => {
 		await page.keyboard.press('1');
 		await expect(page).toHaveURL(/\/$/);
 		await expect(page.getByText('Browser Web Vitals (Layer 7)')).toBeVisible();
+		await expect(page.locator('.vitals-grid')).toContainText('Time to First Byte');
+		await expect(page.locator('.vitals-grid')).toContainText('Largest Contentful Paint');
 		await expect(page.locator('.vitals-grid')).toContainText('LCP');
 		await expect(page.locator('.vitals-grid')).toContainText('ms');
 		await expect(page.locator('.net-kpis')).toContainText('ms');
 		await expect(page.locator('.layers-grid')).toContainText('Apdex');
+		expect(pageErrors).toEqual([]);
+	});
+
+	test('switches between tested endpoints with RouteSwitcher in specimen mode and checks telemetry API', async ({ page, request }) => {
+		const telStatus = await request.get('/api/extent/telemetry/status');
+		expect(telStatus.status()).toBe(200);
+		const telJson = await telStatus.json();
+		expect(typeof telJson.running).toBe('boolean');
+
+		await page.goto('/');
+		await page.getByRole('button', { name: /Data mode/i }).click();
+		await expect(page.locator('.route-switcher')).toBeVisible();
+		await page.getByRole('button', { name: /GET \/health/i }).click();
+		await expect(page.locator('.board .path').first()).toContainText('GET /health');
+	});
+
+	test('persists Methods runner inputs across tab navigation and handles numeric Rate without hanging', async ({ page }) => {
+		const pageErrors: string[] = [];
+		page.on('pageerror', (err) => pageErrors.push(err.message));
+
+		await page.goto('/methods');
+		await page.getByLabel(/Target URL/i).fill('http://127.0.0.1:4174/');
+		await page.getByLabel(/Journey JSON/i).fill('journey.json');
+		await page.getByLabel(/Rate \(RPS\)/i).fill('50');
+		await page.getByLabel('Soak').fill('1s');
+		await page.locator('nav.rail-nav').getByRole('link', { name: /Overview/ }).click();
+		await expect(page).toHaveURL(/\/$/);
+		await page.locator('nav.rail-nav').getByRole('link', { name: /Methods/ }).click();
+		await expect(page).toHaveURL(/\/methods$/);
+		await expect(page.getByLabel(/Target URL/i)).toHaveValue('http://127.0.0.1:4174/');
+		await expect(page.getByLabel(/Journey JSON/i)).toHaveValue('journey.json');
+		await expect(page.getByLabel(/Rate \(RPS\)/i)).toHaveValue('50');
+
+		await page.getByLabel(/Journey JSON/i).fill('');
+		await page.getByRole('button', { name: 'extent report --local' }).click();
+		await expect(page.locator('.console')).toContainText('extent.report/v1', { timeout: 25000 });
 		expect(pageErrors).toEqual([]);
 	});
 });

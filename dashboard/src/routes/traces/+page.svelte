@@ -6,6 +6,7 @@
 	import DataTable from '$lib/components/primitives/DataTable.svelte';
 	import SpanAnatomyChart from '$lib/components/charts/SpanAnatomyChart.svelte';
 	import TraceDurationBars from '$lib/components/charts/TraceDurationBars.svelte';
+	import JourneyWaterfall from '$lib/components/charts/JourneyWaterfall.svelte';
 
 	const ctrl = useDashboard();
 	const d = $derived(ctrl.activeData);
@@ -53,6 +54,9 @@
 				rows={exampleRows}
 			/>
 		{/if}
+	</BoardPanel>
+	<BoardPanel title="End-to-End Journey Waterfall (Layer 8)" figure="Multi-step journey & Apdex" span={12}>
+		<JourneyWaterfall endToEnd={d.layers?.endToEnd} />
 	</BoardPanel>
 </div>
 

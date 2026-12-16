@@ -24,25 +24,36 @@
 	index="08"
 	title="Audit & Score"
 	purpose="Telemetry quality rating, OpenTelemetry v1.34 conformance and Loki label cardinality safety."
-	meta="EXTENT SCORE · {d.telemetryScore}/100 {d.telemetryGrade.toUpperCase()} · CARDINALITY {d.audit.cardinalityScore}/100"
+	meta="EXTENT SCORE · {d.audit.scoreMeasured ? `${d.telemetryScore}/100 ${d.telemetryGrade.toUpperCase()}` : d.telemetryGrade.toUpperCase()} · CARDINALITY {d.audit.cardinalityMeasured ? `${d.audit.cardinalityScore}/100` : 'NOT COLLECTED'}"
 />
 
 <div class="board">
-	<BoardPanel title="Loki label cardinality" figure="Fig. 12 — Score {d.audit.cardinalityScore}/100" span={7}>
-		<CardinalityChart labels={d.audit.labels} threshold={d.audit.threshold} />
-
-		<DataTable
-			columns={[
-				{ key: 'key', label: 'INDEX LABEL KEY', kind: 'mono' },
-				{ key: 'cardinalityLabel', label: 'CARDINALITY', kind: 'text' },
-				{ key: 'storageType', label: 'STORAGE TYPE', kind: 'text' },
-				{ key: 'verdict', label: 'VERDICT', kind: 'chip' }
-			]}
-			rows={d.audit.labels}
+	<BoardPanel title="Loki label cardinality" figure="Fig. 12 — {d.audit.cardinalityMeasured ? `Score ${d.audit.cardinalityScore}/100` : 'Not collected'}" span={7}>
+		<CardinalityChart
+			labels={d.audit.labels}
+			threshold={d.audit.threshold}
+			measured={d.audit.cardinalityMeasured}
+			score={d.audit.cardinalityScore}
 		/>
 
+		{#if d.audit.labels.length > 0}
+			<DataTable
+				columns={[
+					{ key: 'key', label: 'INDEX LABEL KEY', kind: 'mono' },
+					{ key: 'cardinalityLabel', label: 'CARDINALITY', kind: 'text' },
+					{ key: 'storageType', label: 'STORAGE TYPE', kind: 'text' },
+					{ key: 'verdict', label: 'VERDICT', kind: 'chip' }
+				]}
+				rows={d.audit.labels}
+			/>
+		{/if}
+
 		<p class="foot">
-			Cardinality score: {d.audit.cardinalityScore}/100. {d.audit.findings.length === 0 ? 'Zero unbounded label findings detected.' : `${d.audit.findings.length} cardinality finding(s) detected.`}
+			{#if d.audit.cardinalityMeasured}
+				Cardinality score: {d.audit.cardinalityScore}/100. {d.audit.findings.length === 0 ? 'Zero unbounded label findings detected.' : `${d.audit.findings.length} cardinality finding(s) detected.`}
+			{:else}
+				Cardinality scan has not been executed yet.
+			{/if}
 		</p>
 	</BoardPanel>
 
@@ -50,6 +61,10 @@
 		<ConformanceMeters
 			score={d.telemetryScore}
 			grade={d.telemetryGrade}
+			scoreMeasured={d.audit.scoreMeasured}
+			scoreComplete={d.audit.scoreComplete}
+			scoreSummary={d.audit.scoreSummary}
+			findingsCount={d.audit.findings.length}
 			indexedLabelsCount={d.audit.indexedLabelsCount}
 			headroomPct={d.audit.headroomPct}
 			dimensions={d.audit.dimensions}
@@ -61,6 +76,18 @@
 			<button type="button" class="audit-btn mono" disabled={ctrl.runningCapability !== null} onclick={() => runAuditCap('score')}>
 				{ctrl.runningCapability === 'score' ? 'Running score…' : 'Run extent score'}
 			</button>
+			<button
+				type="button"
+				class="audit-btn mono"
+				disabled={ctrl.telemetryBusy}
+				onclick={() => (ctrl.localTelemetry?.running ? ctrl.stopLocalTelemetry() : ctrl.startLocalTelemetry())}
+			>
+				{ctrl.telemetryBusy
+					? 'Working…'
+					: ctrl.localTelemetry?.running
+						? 'Stop Local Telemetry'
+						: 'Start Local Telemetry'}
+			</button>
 		</div>
 
 		{#if auditCliResult}
@@ -68,7 +95,7 @@
 				<div class="mono cli-head">
 					{auditCliResult.command} · exit {auditCliResult.exitCode} · {auditCliResult.durationMs}ms · {auditCliResult.schema ?? 'raw'}
 				</div>
-				<pre class="mono cli-body">{auditCliResult.stdout.slice(0, 420)}</pre>
+				<pre class="mono cli-body">{auditCliResult.stdout || auditCliResult.stderr || '(no output)'}</pre>
 			</div>
 		{/if}
 
@@ -127,7 +154,9 @@
 	.cli-body {
 		margin: 0;
 		font-size: 11px;
-		white-space: pre-wrap;
-		word-break: break-word;
+		max-height: 280px;
+		overflow: auto;
+		white-space: pre;
+		padding-bottom: 4px;
 	}
 </style>
