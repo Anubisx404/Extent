@@ -1,0 +1,46 @@
+:root {
+	--paper: #E3E1DE;
+	--surface: #F4F3F1;
+	--paper-2: #D4D1CC;
+	--ink: #282A33;
+	--ink-2: #614F42;
+	--ink-3: #8E847C;
+	--rule: #C7C3BE;
+	--chrome: #282A33;
+	--on-chrome: #E3E1DE;
+	--accent: #8CC9E6;
+	--accent-soft: #DCEEF7;
+
+	--font-display: 'Bahnschrift', 'Segoe UI', system-ui, sans-serif;
+	--font-ui: 'Segoe UI', system-ui, -apple-system, sans-serif;
+	--font-mono: 'Cascadia Mono', 'Consolas', 'Courier New', monospace;
+
+	--bar-h: 72px;
+	--rail-w: 264px;
+	--content-pad: 32px;
+}
+
+.hatch-pattern {
+	background-image: repeating-linear-gradient(
+		-45deg,
+		transparent,
+		transparent 3px,
+		var(--ink-2) 3px,
+		var(--ink-2) 4.5px
+	);
+}
+
+.hatch-pattern-accent {
+	background-image: repeating-linear-gradient(
+		-45deg,
+		transparent,
+		transparent 3px,
+		var(--accent) 3px,
+		var(--accent) 4.5px
+	);
+}
+
+.dots-pattern {
+	background-image: radial-gradient(circle, var(--ink-2) 1px, transparent 1.1px);
+	background-size: 4px 4px;
+}

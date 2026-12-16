@@ -72,6 +72,7 @@ func TestGoldenSubcommandHelp(t *testing.T) {
 		{"stack-status-h", []string{"stack", "status", "-h"}},
 		{"verify-h", []string{"verify", "-h"}},
 		{"doctor-h", []string{"doctor", "-h"}},
+		{"dashboard-h", []string{"dashboard", "-h"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.golden, func(t *testing.T) {

@@ -1,0 +1,9 @@
+stdout:
+stderr:
+Usage of dashboard:
+  -host string
+    	bind host for the dashboard HTTP server (default "127.0.0.1")
+  -open
+    	open the dashboard in the default browser (default true)
+  -port int
+    	TCP port for the dashboard HTTP server (default 4174)
