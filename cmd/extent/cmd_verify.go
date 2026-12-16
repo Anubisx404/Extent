@@ -66,6 +66,7 @@ func runVerifyNamed(command string, args []string) error {
 			isNoDocker = true
 		}
 	}
+	o.Service = resolveRepoService(root, o.Service)
 	if !o.Local && !isNoDocker && o.URL != "" && strings.TrimSpace(o.Service) == "" {
 		return usageError(command + " requires --service when --url is set")
 	}

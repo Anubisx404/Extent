@@ -1,6 +1,10 @@
 stdout:
 stderr:
 Usage of report:
+  -apdex-t duration
+    	Apdex target latency threshold (default 500ms)
+  -browser
+    	measure real browser Core Web Vitals (TTFB, FCP, LCP, INP, CLS, TBT, Hydration) against --url
   -compare string
     	compare against a baseline file or the word baseline
   -concurrency int
@@ -9,6 +13,8 @@ Usage of report:
     	report format: text, markdown, html, json (default "text")
   -include-data
     	include raw gathered app data appendix
+  -journey string
+    	path to a JSON multi-step user journey definition
   -json
     	print JSON output
   -last string

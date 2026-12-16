@@ -34,7 +34,10 @@ func runScore(args []string) error {
 	if err := validatePositional("score", fs.Args(), 0); err != nil {
 		return err
 	}
-	score := scorer.Build(scorer.Config{PrometheusURL: o.Prometheus, ServiceName: o.Service, TempoURL: o.Tempo, LokiURL: o.Loki})
+	service := resolveRepoService(".", o.Service)
+	loki := autoDetectLocalBackend(o.Loki, flagWasSet(fs, "loki"), ".", "http://localhost:3100")
+	tempo := autoDetectLocalBackend(o.Tempo, flagWasSet(fs, "tempo"), ".", "http://localhost:3200")
+	score := scorer.Build(scorer.Config{PrometheusURL: o.Prometheus, ServiceName: service, TempoURL: tempo, LokiURL: loki})
 	if o.JSON {
 		return writeJSONSchema(schemaScore, score)
 	}

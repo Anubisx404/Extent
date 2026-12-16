@@ -14,6 +14,7 @@ import (
 	"github.com/Anubisx404/Extent/internal/analyzer"
 	"github.com/Anubisx404/Extent/internal/baseline"
 	"github.com/Anubisx404/Extent/internal/cardinality"
+	"github.com/Anubisx404/Extent/internal/journey"
 	"github.com/Anubisx404/Extent/internal/reporter"
 	"github.com/Anubisx404/Extent/internal/scanner"
 )
@@ -76,6 +77,9 @@ type reportOptions struct {
 	Timeout     time.Duration
 	Concurrency int
 	Rate        float64
+	Browser     bool
+	Journey     string
+	ApdexT      time.Duration
 }
 
 func newReportFlagSet(o *reportOptions) *flag.FlagSet {
@@ -92,6 +96,9 @@ func newReportFlagSet(o *reportOptions) *flag.FlagSet {
 	fs.BoolVar(&o.JSON, "json", false, "print JSON output")
 	fs.BoolVar(&o.Local, "local", false, "run local HTTP benchmark report without Prometheus, Tempo, or Loki (requires --url)")
 	fs.DurationVar(&o.Soak, "soak", 0, "sustained soak duration (requires --url)")
+	fs.BoolVar(&o.Browser, "browser", false, "measure real browser Core Web Vitals (TTFB, FCP, LCP, INP, CLS, TBT, Hydration) against --url")
+	fs.StringVar(&o.Journey, "journey", "", "path to a JSON multi-step user journey definition")
+	fs.DurationVar(&o.ApdexT, "apdex-t", 500*time.Millisecond, "Apdex target latency threshold")
 	fs.StringVar(&o.URL, "url", "", "target application URL for soak testing")
 	fs.StringVar(&o.Method, "method", http.MethodGet, "HTTP method for soak requests")
 	fs.DurationVar(&o.Timeout, "timeout", 5*time.Second, "per-request HTTP timeout for soak requests")
@@ -158,6 +165,31 @@ func runReport(args []string) error {
 		return usageError("--concurrency must be at least 1")
 	}
 	root := firstArgOrDot(fs.Args())
+	o.Service = resolveRepoService(root, o.Service)
+	if !o.Local {
+		o.Loki = autoDetectLocalBackend(o.Loki, flagWasSet(fs, "loki"), root, "http://localhost:3100")
+		o.Tempo = autoDetectLocalBackend(o.Tempo, flagWasSet(fs, "tempo"), root, "http://localhost:3200")
+	}
+	if o.Browser && strings.TrimSpace(o.URL) == "" {
+		return usageError("report --browser requires --url")
+	}
+	var journeySteps []journey.Step
+	journeyName := ""
+	if strings.TrimSpace(o.Journey) != "" {
+		rawJourney, jErr := os.ReadFile(o.Journey)
+		if jErr != nil {
+			return usageError("unable to read --journey file: " + jErr.Error())
+		}
+		var doc struct {
+			Name  string         `json:"name"`
+			Steps []journey.Step `json:"steps"`
+		}
+		if jErr := json.Unmarshal(rawJourney, &doc); jErr != nil {
+			return usageError("invalid --journey JSON: " + jErr.Error())
+		}
+		journeyName = doc.Name
+		journeySteps = doc.Steps
+	}
 	if o.Local {
 		if strings.TrimSpace(o.URL) == "" {
 			return usageError("report --local requires --url")
@@ -201,6 +233,10 @@ func runReport(args []string) error {
 		Method:          method,
 		RequestTimeout:  o.Timeout,
 		SkipTelemetry:   o.Local,
+		BrowserProbe:    o.Browser,
+		JourneyName:     journeyName,
+		JourneySteps:    journeySteps,
+		ApdexThreshold:  o.ApdexT,
 	})
 	if o.IncludeData {
 		report.ApplicationData = gatherApplicationData(root, baselinePath, report)

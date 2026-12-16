@@ -9,6 +9,7 @@ import (
 	"github.com/Anubisx404/Extent/internal/analyzer"
 	"github.com/Anubisx404/Extent/internal/config"
 	"github.com/Anubisx404/Extent/internal/contract"
+	"github.com/Anubisx404/Extent/internal/fileops"
 	"github.com/Anubisx404/Extent/internal/gitops"
 	"github.com/Anubisx404/Extent/internal/planner"
 	"github.com/Anubisx404/Extent/internal/scanner"
@@ -19,6 +20,8 @@ type applyOptions struct {
 	Branch  string
 	Force   bool
 	Profile string
+	Undo    bool
+	JSON    bool
 }
 
 func newApplyFlagSet(o *applyOptions) *flag.FlagSet {
@@ -26,6 +29,8 @@ func newApplyFlagSet(o *applyOptions) *flag.FlagSet {
 	fs.StringVar(&o.Branch, "branch", "", "create or switch to a git branch before writing files")
 	fs.BoolVar(&o.Force, "force", false, "overwrite generated observability files")
 	fs.StringVar(&o.Profile, "profile", "", "override extent.yaml profile: minimal, full, high-cardinality-safe, low-resource, report-heavy, no-docker")
+	fs.BoolVar(&o.Undo, "undo", false, "revert files previously written by apply")
+	fs.BoolVar(&o.JSON, "json", false, "print JSON output")
 	return fs
 }
 
@@ -47,6 +52,16 @@ func runApply(args []string) error {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return err
+	}
+	if o.Undo {
+		if err := fileops.UndoKindWithOptions(absRoot, "apply", o.Force); err != nil {
+			return err
+		}
+		if o.JSON {
+			return writeJSONSchema("extent.apply/v1", map[string]any{"root": absRoot, "undone": true})
+		}
+		fmt.Println("reverted apply files in", absRoot)
+		return nil
 	}
 
 	result, err := scanner.Scan(absRoot)
@@ -99,6 +114,13 @@ func runApply(args []string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if o.JSON {
+		return writeJSONSchema("extent.apply/v1", map[string]any{
+			"root":    absRoot,
+			"profile": resolved.Profile.Name,
+			"written": written,
+		})
 	}
 	fmt.Println("wrote observability files:")
 	for _, path := range written {

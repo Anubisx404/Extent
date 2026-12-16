@@ -36,7 +36,7 @@ func renderEnvObservability(serviceName string, inDocker bool, noDocker bool) st
 			"OTEL_SERVICE_NAME=" + serviceName + "\n" +
 			"OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318\n" +
 			"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\n" +
-			"OTEL_RESOURCE_ATTRIBUTES=deployment.environment=local,service.namespace=extent\n\n" +
+			"OTEL_RESOURCE_ATTRIBUTES=deployment.environment=development,service.namespace=extent\n\n" +
 			"# For apps running directly on the host, use:\n" +
 			"# OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318\n"
 	}
@@ -44,7 +44,7 @@ func renderEnvObservability(serviceName string, inDocker bool, noDocker bool) st
 		"OTEL_SERVICE_NAME=" + serviceName + "\n" +
 		"OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318\n" +
 		"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\n" +
-		"OTEL_RESOURCE_ATTRIBUTES=deployment.environment=local,service.namespace=extent\n\n" +
+		"OTEL_RESOURCE_ATTRIBUTES=deployment.environment=development,service.namespace=extent\n\n" +
 		"# For app containers on the same Docker Compose network as the observability stack, use:\n" +
 		"# OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318\n"
 }
