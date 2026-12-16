@@ -261,11 +261,14 @@ func queryTempoTrace(client *http.Client, baseURL, traceID string) ([]SpanEviden
 }
 
 type tempoSpan struct {
-	TraceID       string           `json:"traceID"`
-	SpanID        string           `json:"spanID"`
-	Name          string           `json:"name"`
-	DurationNanos float64          `json:"durationNanos"`
-	Attributes    []tempoAttribute `json:"attributes"`
+	TraceID           string           `json:"traceID"`
+	SpanID            string           `json:"spanID"`
+	Name              string           `json:"name"`
+	Kind              any              `json:"kind,omitempty"`
+	DurationNanos     float64          `json:"durationNanos"`
+	StartTimeUnixNano any              `json:"startTimeUnixNano,omitempty"`
+	EndTimeUnixNano   any              `json:"endTimeUnixNano,omitempty"`
+	Attributes        []tempoAttribute `json:"attributes"`
 }
 
 type tempoAttribute struct {
@@ -280,6 +283,21 @@ type tempoValue struct {
 	BoolValue   bool    `json:"boolValue"`
 }
 
+func parseNanoTimestamp(raw any) int64 {
+	switch v := raw.(type) {
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err == nil {
+			return n
+		}
+	case float64:
+		return int64(v)
+	case int64:
+		return v
+	}
+	return 0
+}
+
 func convertTempoSpans(spans []tempoSpan) []SpanEvidence {
 	out := make([]SpanEvidence, 0, len(spans))
 	for _, span := range spans {
@@ -287,12 +305,20 @@ func convertTempoSpans(spans []tempoSpan) []SpanEvidence {
 		for _, attr := range span.Attributes {
 			attrs[attr.Key] = attr.Value.String()
 		}
+		durMS := span.DurationNanos / 1_000_000
+		if durMS <= 0 {
+			startNS := parseNanoTimestamp(span.StartTimeUnixNano)
+			endNS := parseNanoTimestamp(span.EndTimeUnixNano)
+			if endNS > startNS && startNS > 0 {
+				durMS = float64(endNS-startNS) / 1_000_000
+			}
+		}
 		out = append(out, SpanEvidence{
 			TraceID:    span.TraceID,
 			SpanID:     span.SpanID,
 			Name:       span.Name,
-			Kind:       classifySpan(attrs),
-			DurationMS: span.DurationNanos / 1_000_000,
+			Kind:       classifySpan(span.Kind, attrs),
+			DurationMS: durMS,
 			Attributes: attrs,
 		})
 	}
@@ -314,17 +340,34 @@ func (v tempoValue) String() string {
 	}
 }
 
-func classifySpan(attrs map[string]string) string {
+func isServerSpanKind(kind any) bool {
+	switch v := kind.(type) {
+	case string:
+		lower := strings.ToLower(strings.TrimSpace(v))
+		return lower == "server" || lower == "span_kind_server"
+	case float64:
+		return int(v) == 2
+	case int:
+		return v == 2
+	}
+	return false
+}
+
+func classifySpan(kind any, attrs map[string]string) string {
 	switch {
 	case attrs["db.system"] != "" || attrs["db.system.name"] != "":
 		return "database"
 	case attrs["messaging.system"] != "":
 		return "queue"
-	case attrs["server.address"] != "" || attrs["http.request.method"] != "":
-		return "external_http"
-	default:
-		return "span"
 	}
+	dest := firstNonEmpty(attrs["server.address"], attrs["net.peer.name"], attrs["http.host"], attrs["url.full"])
+	if isServerSpanKind(kind) || (attrs["http.route"] != "" && dest == "") {
+		return "http_server"
+	}
+	if dest != "" {
+		return "external_http"
+	}
+	return "span"
 }
 
 func detectDBFindings(spans []SpanEvidence) []DBFinding {
@@ -355,9 +398,14 @@ func detectDBFindings(spans []SpanEvidence) []DBFinding {
 func detectHTTPFindings(spans []SpanEvidence) []HTTPFinding {
 	var out []HTTPFinding
 	for _, span := range spans {
-		if span.Kind == "external_http" {
-			out = append(out, HTTPFinding{TraceID: span.TraceID, Destination: span.Attributes["server.address"], DurationMS: span.DurationMS})
+		if span.Kind != "external_http" {
+			continue
 		}
+		dest := firstNonEmpty(span.Attributes["server.address"], span.Attributes["net.peer.name"], span.Attributes["http.host"], span.Attributes["url.full"])
+		if dest == "" {
+			continue
+		}
+		out = append(out, HTTPFinding{TraceID: span.TraceID, Destination: dest, DurationMS: span.DurationMS})
 	}
 	return out
 }

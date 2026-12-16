@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +45,20 @@ type Config struct {
 	ApdexThreshold  time.Duration
 }
 
+type RouteMetric struct {
+	Route     string  `json:"route"`
+	Method    string  `json:"method,omitempty"`
+	P50MS     float64 `json:"p50Ms,omitempty"`
+	P95MS     float64 `json:"p95Ms"`
+	P99MS     float64 `json:"p99Ms,omitempty"`
+	DBP95MS   float64 `json:"dbP95Ms,omitempty"`
+	RPS       float64 `json:"rps,omitempty"`
+	Requests  int     `json:"requests,omitempty"`
+	ErrorRate float64 `json:"errorRate,omitempty"`
+	Source    string  `json:"source,omitempty"`
+	Status    string  `json:"status"`
+}
+
 type Report struct {
 	OK                 bool                   `json:"ok"`
 	ServiceName        string                 `json:"serviceName"`
@@ -54,6 +69,7 @@ type Report struct {
 	DBShare            float64                `json:"dbShare,omitempty"`
 	ContainerCPU       float64                `json:"containerCpu,omitempty"`
 	HostCPU            float64                `json:"hostCpu,omitempty"`
+	Routes             []RouteMetric          `json:"routes,omitempty"`
 	Evidence           evidence.Result        `json:"evidence,omitempty"`
 	Recommendations    []recommendations.Item `json:"recommendations,omitempty"`
 	Comparison         *baseline.Comparison   `json:"comparison,omitempty"`
@@ -233,6 +249,7 @@ func Build(config Config) Report {
 			Summary:            summary,
 			SlowestPath:        path,
 			SlowestPathLatency: slowestLatency,
+			Routes:             buildLocalRoutes(path, soakRes, soakErrorRate, e2eLayer),
 			Warnings:           warnings,
 			Measurements:       measurements,
 			SoakResult:         soakRes,
@@ -338,7 +355,7 @@ func Build(config Config) Report {
 			traceDBShare := computeDBShare(report.Evidence, 0, 0)
 			if traceDBShare > 0 {
 				report.DBShare = traceDBShare
-				report.Summary = summarize(path, slowest.Value, traceDBShare, containerCPU.Value, hostCPU.Value)
+				report.Summary = summarize(path, slowest.Value, traceDBShare, effectiveContainerRatio, hostCPU.Value)
 			}
 		}
 		if report.Layers != nil && report.Layers.DatabaseStorage != nil {
@@ -348,6 +365,7 @@ func Build(config Config) Report {
 				report.Layers.DatabaseStorage.Status = "measured"
 			}
 		}
+		report.Routes = collectLiveRoutes(client, config.PrometheusURL, service, window, report.DBLatency*1000, soakRes, e2eLayer)
 		attachLayerMeasurements(report.Measurements, report.Layers)
 	}
 
@@ -364,12 +382,18 @@ func Build(config Config) Report {
 		soakP95 = soakRes.Latency.P95MS
 		soakP99 = soakRes.Latency.P99MS
 	}
+	containerRatio := report.ContainerCPU
+	if report.Layers != nil && report.Layers.Infrastructure != nil && report.Layers.Infrastructure.ContainerCPUUtilPct > 0 {
+		containerRatio = report.Layers.Infrastructure.ContainerCPUUtilPct / 100.0
+	} else if containerRatio > 1.0 {
+		containerRatio = 0
+	}
 	recInput := recommendations.Input{
 		SlowestPath:          report.SlowestPath,
 		DBShare:              report.DBShare,
 		RepeatedDBPatterns:   repeatedDBPatternCount(report),
 		LogsMissingTraceID:   missingTraceLogs(report.Evidence),
-		ContainerCPU:         report.ContainerCPU,
+		ContainerCPU:         containerRatio,
 		HostCPU:              report.HostCPU,
 		RateLimit429Count:    rateLimit429,
 		DBPoolWaiting:        dbPoolWaiting,
@@ -595,16 +619,24 @@ func evidenceStatus(result evidence.Result, source string) string {
 }
 
 func queryFirst(client *http.Client, baseURL, expr string) (sample, error) {
+	items, err := queryVector(client, baseURL, expr)
+	if err != nil || len(items) == 0 {
+		return sample{}, err
+	}
+	return items[0], nil
+}
+
+func queryVector(client *http.Client, baseURL, expr string) ([]sample, error) {
 	endpoint, err := observability.ValidateURL(baseURL)
 	if err != nil {
-		return sample{}, err
+		return nil, err
 	}
 	values := make(url.Values)
 	values.Set("query", expr)
 	bounded := &observability.Client{HTTP: client, BodyLimit: observability.DefaultBodyLimit}
 	resp, err := bounded.Do(context.Background(), http.MethodGet, endpoint, "/api/v1/query", values, nil)
 	if err != nil {
-		return sample{}, err
+		return nil, err
 	}
 	var payload struct {
 		Status string `json:"status"`
@@ -616,20 +648,169 @@ func queryFirst(client *http.Client, baseURL, expr string) (sample, error) {
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(bytes.NewReader(resp.Body)).Decode(&payload); err != nil {
-		return sample{}, err
+		return nil, err
 	}
-	if payload.Status != "success" || len(payload.Data.Result) == 0 || len(payload.Data.Result[0].Value) < 2 {
-		return sample{}, nil
+	if payload.Status != "success" || len(payload.Data.Result) == 0 {
+		return nil, nil
 	}
-	raw, ok := payload.Data.Result[0].Value[1].(string)
-	if !ok {
-		return sample{}, nil
+	out := make([]sample, 0, len(payload.Data.Result))
+	for _, r := range payload.Data.Result {
+		if len(r.Value) < 2 {
+			continue
+		}
+		raw, ok := r.Value[1].(string)
+		if !ok {
+			continue
+		}
+		value, parseErr := strconv.ParseFloat(raw, 64)
+		if parseErr != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+			continue
+		}
+		out = append(out, sample{Metric: r.Metric, Value: value, Found: true})
 	}
-	value, err := strconv.ParseFloat(raw, 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
-		return sample{}, err
+	return out, nil
+}
+
+func collectLiveRoutes(client *http.Client, promURL, service, window string, defaultDBMS float64, soakRes *smoke.Report, e2e *EndToEndLayer) []RouteMetric {
+	byRoute := map[string]*RouteMetric{}
+	p95Vec, err := queryVector(client, promURL, `histogram_quantile(0.95, sum(rate(http_server_duration_milliseconds_bucket{service_name=`+service+`}[`+window+`])) by (le, http_route, route, path, url_path, http_target, http_method))`)
+	if err == nil && len(p95Vec) == 0 {
+		p95Vec, _ = queryVector(client, promURL, `histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket{service_name=`+service+`}[`+window+`])) by (le, http_route, route, path, url_path, http_target, http_method)) * 1000`)
 	}
-	return sample{Metric: payload.Data.Result[0].Metric, Value: value, Found: true}, nil
+	for _, s := range p95Vec {
+		r := firstNonEmpty(s.Metric["http_route"], s.Metric["route"], s.Metric["path"], s.Metric["url_path"], s.Metric["http_target"])
+		if r == "" {
+			continue
+		}
+		byRoute[r] = &RouteMetric{
+			Route:   r,
+			Method:  s.Metric["http_method"],
+			P95MS:   s.Value,
+			DBP95MS: defaultDBMS,
+			Source:  "prometheus",
+			Status:  "measured",
+		}
+	}
+	p50Vec, _ := queryVector(client, promURL, `histogram_quantile(0.50, sum(rate(http_server_duration_milliseconds_bucket{service_name=`+service+`}[`+window+`])) by (le, http_route, route, path, url_path, http_target, http_method))`)
+	for _, s := range p50Vec {
+		r := firstNonEmpty(s.Metric["http_route"], s.Metric["route"], s.Metric["path"], s.Metric["url_path"], s.Metric["http_target"])
+		if rm, ok := byRoute[r]; ok {
+			rm.P50MS = s.Value
+		}
+	}
+	p99Vec, _ := queryVector(client, promURL, `histogram_quantile(0.99, sum(rate(http_server_duration_milliseconds_bucket{service_name=`+service+`}[`+window+`])) by (le, http_route, route, path, url_path, http_target, http_method))`)
+	for _, s := range p99Vec {
+		r := firstNonEmpty(s.Metric["http_route"], s.Metric["route"], s.Metric["path"], s.Metric["url_path"], s.Metric["http_target"])
+		if rm, ok := byRoute[r]; ok {
+			rm.P99MS = s.Value
+		}
+	}
+	rpsVec, _ := queryVector(client, promURL, `sum(rate(http_server_duration_milliseconds_count{service_name=`+service+`}[`+window+`])) by (http_route)`)
+	for _, s := range rpsVec {
+		r := firstNonEmpty(s.Metric["http_route"], s.Metric["route"], s.Metric["path"])
+		if rm, ok := byRoute[r]; ok {
+			rm.RPS = s.Value
+		}
+	}
+	cntVec, _ := queryVector(client, promURL, `sum(increase(http_server_duration_milliseconds_count{service_name=`+service+`}[`+window+`])) by (http_route)`)
+	for _, s := range cntVec {
+		r := firstNonEmpty(s.Metric["http_route"], s.Metric["route"], s.Metric["path"])
+		if rm, ok := byRoute[r]; ok {
+			rm.Requests = int(math.Round(s.Value))
+		}
+	}
+	if e2e != nil {
+		for _, step := range e2e.Steps {
+			r := step.URL
+			if parsed, err := url.Parse(step.URL); err == nil && parsed.Path != "" {
+				r = parsed.Path
+			}
+			if _, exists := byRoute[r]; !exists {
+				st := "measured"
+				if !step.OK {
+					st = "unavailable"
+				}
+				byRoute[r] = &RouteMetric{
+					Route:    r,
+					Method:   step.Method,
+					P50MS:    step.DurationMS,
+					P95MS:    step.DurationMS,
+					P99MS:    step.DurationMS,
+					Requests: 1,
+					Source:   "journey",
+					Status:   st,
+				}
+			}
+		}
+	}
+	if soakRes != nil && soakRes.Latency != nil && len(byRoute) == 0 {
+		return buildLocalRoutes("/", soakRes, 0, e2e)
+	}
+	out := make([]RouteMetric, 0, len(byRoute))
+	for _, rm := range byRoute {
+		out = append(out, *rm)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].P95MS > out[j].P95MS
+	})
+	return out
+}
+
+func buildLocalRoutes(soakPath string, soakRes *smoke.Report, soakErrorRate float64, e2e *EndToEndLayer) []RouteMetric {
+	byRoute := map[string]RouteMetric{}
+	if soakRes != nil && soakRes.Latency != nil {
+		if soakPath == "" {
+			soakPath = "/"
+		}
+		byRoute[soakPath] = RouteMetric{
+			Route:     soakPath,
+			P50MS:     soakRes.Latency.P50MS,
+			P95MS:     soakRes.Latency.P95MS,
+			P99MS:     soakRes.Latency.P99MS,
+			RPS:       soakRes.RPS,
+			Requests:  soakRes.TotalRequests,
+			ErrorRate: soakErrorRate * 100,
+			Source:    "soak",
+			Status:    "measured",
+		}
+	}
+	if e2e != nil {
+		for _, step := range e2e.Steps {
+			r := step.URL
+			if parsed, err := url.Parse(step.URL); err == nil && parsed.Path != "" {
+				r = parsed.Path
+			}
+			if existing, exists := byRoute[r]; exists {
+				if step.Method != "" && existing.Method == "" {
+					existing.Method = step.Method
+					byRoute[r] = existing
+				}
+				continue
+			}
+			st := "measured"
+			if !step.OK {
+				st = "unavailable"
+			}
+			byRoute[r] = RouteMetric{
+				Route:    r,
+				Method:   step.Method,
+				P50MS:    step.DurationMS,
+				P95MS:    step.DurationMS,
+				P99MS:    step.DurationMS,
+				Requests: 1,
+				Source:   "journey",
+				Status:   st,
+			}
+		}
+	}
+	out := make([]RouteMetric, 0, len(byRoute))
+	for _, rm := range byRoute {
+		out = append(out, rm)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].P95MS > out[j].P95MS
+	})
+	return out
 }
 
 func firstNonEmpty(values ...string) string {
