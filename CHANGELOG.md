@@ -2,6 +2,21 @@
 
 All notable changes to Extent are documented in this file.
 
+## [v1.2.1] - 2026-12-16
+
+### Features
+
+- **Built-In Docker-Free Local Telemetry Engine (`internal/localtelemetry`):** Embedded pure-Go OTLP/HTTP (`:4318`), Prometheus (`:9090`), Tempo (`:3200`), and Loki (`:3100`) servers with real Windows/Unix host CPU sampling and route- and severity-diverse sampling for local observability without Docker.
+- **Dashboard Control Plane & One-Click Run-All (`internal/dashboard`):** Added `/api/extent/telemetry/{status,start,stop}` lifecycle endpoints, `--journey` support, and `POST /api/extent/run-all` to start local telemetry, probe all discovered GET routes, and execute `analyze`, full `report`, `score`, and `cardinality` automatically.
+- **Dashboard UI & Per-Route Insights (`dashboard/`):** Added `RouteSwitcher` across Overview and Measurements, `TelemetryStackMatrix` (OpenTelemetry, Loki, Mimir/Prometheus, Tempo, Grafana coverage), `JourneyWaterfall` (Layer 8 steps & Apdex), expanded Soak latency distribution and baseline load summary, full Web Vital descriptions with probed-URL mismatch notices, live per-span OTel dossiers, scrollable CLI output panels, and persistent runner settings.
+
+### Bug fixes
+
+- Fixed `0.0 ms` span durations (`startTimeUnixNano`/`endTimeUnixNano` fallback and `durationNanos`) and incoming HTTP server span classification (`http_server` vs `external_http`, suppressing empty-destination findings) in `internal/evidence`.
+- Fixed inflated container CPU percentages in `internal/reporter` by using normalized container CPU ratios and reporting container CPU as unmeasured when no containers are running, plus added per-route latency breakdown (`Report.Routes`).
+- Removed static specimen fallbacks in live dashboard mode across Comparison, Audit, Soak, and Methods tabs, and reported unreachable `extent score` backends honestly as `Unavailable` rather than `0/100 GRADE F`.
+- Fixed numeric `Rate (RPS)` coercion trimming and added `AbortController` request timeouts in the dashboard runner so `Run All` cannot hang indefinitely.
+
 ## [v1.2.0] - 2026-12-16
 
 ### Features
