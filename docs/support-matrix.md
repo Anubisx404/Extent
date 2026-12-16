@@ -27,17 +27,17 @@ Modes:
 | Node.js | Fastify (`fastify`) | stable | stable | experimental | |
 | Python | Flask (`flask`) | stable | stable | experimental | Import added to `app.py` or `main.py`. |
 | Python | FastAPI (`fastapi`) | stable | stable | experimental | Install dependencies into a virtualenv first. |
-| Python | Django (`django`) | stable | stable | experimental | `manage.py` and `wsgi.py` with `DjangoInstrumentor`. |
-| Go | net/http (`nethttp`) | stable | stable | detection-only | See Go notes. |
-| Go | Gin (`gin`) | stable | stable | detection-only | See Go notes. |
-| Go | Fiber (`fiber`) | stable | stable | detection-only | See Go notes. |
+| Python | Django (`django`) | stable | stable | experimental | Wires `manage.py` and `wsgi.py`/`asgi.py` with `DjangoInstrumentor`. |
+| Go | net/http (`nethttp`) | guidance-only | stable | detection-only | Wraps `http.ListenAndServe` and `&http.Server{Handler: ...}`; zero-code writes guidance only. |
+| Go | Gin (`gin`) | guidance-only | stable | detection-only | Generates `internal/observability/gin.go` and injects `r.Use(extentotel.GinMiddleware(...))`. |
+| Go | Fiber (`fiber`) | guidance-only | stable | detection-only | Generates `internal/observability/fiber.go` and injects `app.Use(extentotel.FiberMiddleware(...))`. |
 | Go | chi | detection-only | detection-only | detection-only | Scanner reports it. No recipe. |
-| .NET | ASP.NET Core (`aspnetcore`) | detection-only | stable | experimental | Zero-code writes a guidance comment only. |
-| .NET | Entity Framework Core (`efcore`) | detection-only | stable | experimental | Database add-on for ASP.NET Core. Not a separate framework row. |
-| .NET | HotChocolate (`hotchocolate`) | detection-only | detection-only | experimental | Recipe exists. The scanner does not emit it, so Extent does not detect it. |
+| .NET | ASP.NET Core (`aspnetcore`) | guidance-only | stable | experimental | Scanner detects both `Microsoft.AspNetCore` and `Microsoft.NET.Sdk.Web`. Zero-code writes guidance only. |
+| .NET | Entity Framework Core (`efcore`) | guidance-only | stable | experimental | Detected by scanner; database add-on for ASP.NET Core. |
+| .NET | HotChocolate (`hotchocolate`) | detection-only | detection-only | experimental | Detected by scanner; recipe exists. |
 | Java | Spring Boot (`springboot`) | detection-only | detection-only | detection-only | Java-only projects get "no supported runtime detected" in every mode. |
-| Svelte | Svelte (`svelte`) | detection-only | detection-only | detection-only | Scanner reports it. No recipe. |
-| Svelte | SvelteKit (`sveltekit`) | detection-only | detection-only | detection-only | Scanner reports it. No recipe. |
+| Svelte | Svelte (`svelte`) | detection-only | web-vitals | detection-only | Emits `extent.webvitals.js` for Layer 7 browser telemetry when Node bootstrap runs. |
+| Svelte | SvelteKit (`sveltekit`) | detection-only | web-vitals | detection-only | Emits `extent.webvitals.js` for Layer 7 browser telemetry when Node bootstrap runs. |
 
 Deep mode in the Spring Boot row: the recipe lists `experimental`, but deep
 mode only generates codemods when the repo also has a supported runtime (Node,

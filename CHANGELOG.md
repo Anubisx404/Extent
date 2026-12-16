@@ -2,6 +2,31 @@
 
 All notable changes to Extent are documented in this file.
 
+## [v1.2.0] - 2026-12-16
+
+### Features
+
+- **Interactive Single-Binary Control Plane (`extent dashboard`):** Embedded the 10-tab SvelteKit Svalbard dashboard into the `extent` binary (`internal/dashboard/`) with native `/api/extent/*` endpoints, live workspace scanning, mutating-command confirmation gates, and reactive 8-layer reporting.
+- **Full-Stack 8-Layer Performance Model:**
+  - **Layer 2 (Network & Edge):** Added `net/http/httptrace` cold-connection probe (`internal/network`) measuring DNS lookup, TCP connect, TLS handshake, TTFB, edge cache hit ratio, packet loss, and jitter (plus Prometheus CDN fallback).
+  - **Layer 7 (Browser Core Web Vitals):** Added real headless Chromium CDP `PerformanceObserver` probe (`internal/frontend`) and `report --browser` measuring **TTFB, FCP, LCP, INP, CLS, TBT, and Hydration Time** with budget verdicts (plus Prometheus RUM fallback).
+  - **Layer 8 (End-to-End & Apdex):** Added multi-step cookie-jar HTTP journey runner (`internal/journey`), shared `traceparent` waterfall spans, and Apdex scoring (`report --journey`, `--apdex-t`, plus Prometheus histogram Apdex fallback).
+  - **Layers 1, 3, 4, 5, 6:** Added service-scoped `containerCPU` with quota/core normalization, trace-backed `DBShare`, SQL literal/UUID/`IN` masking, DB plan/exec/object-storage metrics, Go/Node/Python/.NET runtime metrics, and gRPC/GraphQL/WebSocket/serialization API metrics.
+- **Framework & CLI Upgrades:**
+  - **Go:** Added `&http.Server{Handler: ...}` wrapping, `GinMiddleware`, and `FiberMiddleware` AST instrumentation.
+  - **Python:** Wired both `manage.py` and `wsgi.py`/`asgi.py` for Django, initialized all 6 DB/cache instrumentors, and scanned `pyproject.toml` in `analyze`.
+  - **Node / Frontend:** Added `instrumentation.{ts,js}` entrypoints, `extent.esm.env`, `extent.webvitals.js`, and Svelte/SvelteKit SPA-only guard.
+  - **CLI Ergonomics:** Added `apply --undo`, `apply --json`, `--force` undo override, `stack down --project-name`, `extent.yaml` `service.name` fallback, and auto-detection for reachable local Loki/Tempo.
+
+### Bug fixes
+
+- Resolved `pnpm`/`yarn` vs `npm` package manager collision in `scanner.go`.
+- Added `Microsoft.NET.Sdk.Web`, `efcore`, and `hotchocolate` detection in `scanner.go`.
+- Rejected `NaN`/`Inf` Prometheus query results instead of recording them as `"measured"`.
+- Removed unit-mismatched `rate()` fallback on HTTP 429 saturation queries.
+- Added PID liveness and TTL stale-lock recovery for `.extent/lock`.
+- Added modern OTel semantic convention `or` fallbacks to Prometheus alerts and Grafana datasources/dashboards.
+
 ## [v1.1.0] - 2026-12-16
 
 ### Features

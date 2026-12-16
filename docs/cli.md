@@ -25,13 +25,14 @@ Conventions:
 | `instrument` | Preview, apply, or undo OpenTelemetry bootstrap code | Yes (with `--apply` or `--undo`) |
 | `deps` | Show or run the dependency install command | Only with `--install` |
 | `smoke` | Send synthetic traffic and check telemetry arrived | No |
-| `report` | Bottleneck report from Prometheus evidence (optional soak) | No (except `--compare` input) |
+| `report` | Bottleneck report from Prometheus evidence + 8-layer metrics (optional soak/browser/journey) | Only with `--output` |
 | `baseline` | Capture a before snapshot to `.extent/baseline.json` | Yes |
 | `cardinality` | Loki label cardinality safety analysis | No |
 | `score` | Telemetry quality score for one service | No |
 | `stack up` / `down` / `status` | Start, stop, and inspect the Docker Compose stack | Compose state only |
 | `verify` | Generated-file and endpoint readiness checks | No |
 | `doctor` | Same checks as `verify`, reported under the `doctor` name | No |
+| `dashboard` | Launch the embedded web Control Plane for the target repo | No |
 
 ## version
 
@@ -80,22 +81,24 @@ does not write files.
 ## apply
 
 ```text
-extent apply [--branch name] [--force] [--profile name] [repo]
+extent apply [--branch name] [--force] [--profile name] [--undo] [--json] [repo]
 ```
 
-Writes the generated observability files and `extent.yaml` into the repo. See
+Writes (or reverts with `--undo`) the generated observability files and `extent.yaml` into the repo. See
 [generated-files.md](generated-files.md) for the file list.
 
 - `--branch`: create or switch to a git branch before writing files (default: none).
   The working tree must be clean, or Extent refuses.
-- `--force`: overwrite generated observability files (default: off). Extent-owned
-  files you have edited are still refused. See [troubleshooting](troubleshooting.md).
-- `--profile`: override the `extent.yaml` profile. One of `minimal`, `full`,
-  `high-cardinality-safe`, `low-resource`, `report-heavy`, `no-docker`.
-  `no-docker` writes only `extent.yaml`, `.env.observability`, `.extent/plan.json`,
-  and `.extent/report.md` (with `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`).
-
-`apply` has no `--json` flag.
+- `--force`: overwrite generated observability files or force `--undo` past manual edits (default: off).
+- `--undo`: revert files previously written by `apply`.
+- `--json`: print JSON output (`extent.apply/v1`).
+- `--profile`: override the `extent.yaml` profile:
+  - `minimal`: Collector + Prometheus + Loki + Tempo + Grafana with no tail-sampling or redaction.
+  - `full`: adds `attributes/redact`, `tail_sampling`, and all correlation dashboards (default).
+  - `high-cardinality-safe`: drops high-cardinality DB/enduser attributes in Collector processors.
+  - `low-resource`: reduces Collector `memory_limiter` (256/64 MiB) and tail-sampling buffers.
+  - `report-heavy`: lowers slow-trace retention threshold to 250ms for deeper Tempo capture.
+  - `no-docker`: writes only `extent.yaml`, `.env.observability`, `.extent/plan.json`, and `.extent/report.md` (with `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`).
 
 ## instrument
 
@@ -161,14 +164,17 @@ Sends synthetic requests to your app, collects client-side latency percentiles (
 ## report
 
 ```text
-extent report [--service service-name] [--local] [--last 30m] [--format text|markdown|html|json] [--output path] [--prometheus url] [--loki url] [--tempo url] [--compare baseline|path] [--include-data] [--soak d --url app-url] [--method GET] [--timeout 5s] [--concurrency n] [--rate rps] [--json] [repo]
+extent report [--service service-name] [--local] [--last 30m] [--format text|markdown|html|json] [--output path] [--prometheus url] [--loki url] [--tempo url] [--compare baseline|path] [--include-data] [--soak d --url app-url] [--browser] [--journey path] [--apdex-t d] [--method GET] [--timeout 5s] [--concurrency n] [--rate rps] [--json] [repo]
 ```
 
-Builds a bottleneck or local HTTP benchmark report from Prometheus (with optional Loki/Tempo evidence) or directly from `--local --url` soak testing.
-Required: `--service` (unless `--local` is set, which defaults to the repo name and requires `--url`). `--soak` also requires `--url`.
+Builds a bottleneck or local HTTP benchmark report across 8 full-stack layers from Prometheus/Loki/Tempo (auto-detecting local Compose Loki/Tempo when reachable) or from `--local --url` soak/browser testing.
+Required: `--service` (falls back to `service.name` in `extent.yaml` if present; `--local` defaults to repo name and requires `--url`). `--soak` and `--browser` also require `--url`.
 
-- `--service`: target `service.name` for scoped evidence (required unless `--local` is set).
+- `--service`: target `service.name` for scoped evidence (defaults to `extent.yaml` `service.name` if present; required unless `--local`).
 - `--local`: run local HTTP benchmark report without Prometheus, Tempo, or Loki (requires `--url`; defaults `--soak` to `5s` if unset).
+- `--browser`: run headless Chromium CDP probe to measure Layer 7 Core Web Vitals (TTFB, FCP, LCP, INP, CLS, TBT, Hydration Time).
+- `--journey`: path to a JSON multi-step user journey definition for Layer 8 E2E waterfall & Apdex.
+- `--apdex-t`: Apdex target latency threshold (default `500ms`).
 - `--last`: lookback window label (default `30m`).
 - `--format`: `text`, `markdown`, `html`, or `json` (default `text`).
 - `--output`: write report output to a UTF-8 file instead of stdout (default: none).
@@ -195,7 +201,7 @@ extent baseline [--service service-name] [--local] [--soak d --url app-url] [--m
 Captures the current evidence (and optional soak load profile) as a snapshot at `.extent/baseline.json`, for later
 `report --compare baseline`. Required: `--service` (unless `--local` is set, which requires `--url` and defaults `--soak` to `5s`).
 
-- `--service`: target `service.name` for scoped evidence (required).
+- `--service`: target `service.name` for scoped evidence (defaults to `extent.yaml` `service.name` if present; required unless `--local` is set).
 - `--last`: bounded evidence lookback (default `30m`).
 - `--prometheus`: default `http://localhost:9090`.
 - `--loki`: default `http://localhost:3100`.
@@ -286,7 +292,8 @@ checks files and tool readiness only. With `--url` it sends synthetic requests
 and checks correlated telemetry (or HTTP-only checks when `--local` or `profile: no-docker` is used). `--url` requires `--service` unless `--local` or `no-docker` is active.
 
 - `--url`: application URL to request for end-to-end checks (default: none).
-- `--service`: target `service.name` for correlated checks (default: none; required with `--url`).
+- `--local`: run HTTP-only checks without Prometheus, Tempo, or Loki (default: off).
+- `--service`: target `service.name` for correlated checks (defaults to `extent.yaml` `service.name`; required with `--url` unless `--local` or `no-docker`).
 - `--prometheus`: default `http://localhost:9090`.
 - `--loki`: default `http://localhost:3100`.
 - `--tempo`: default `http://localhost:3200`.
@@ -307,11 +314,19 @@ A failed check exits 5. With `--json`, the JSON is printed first.
 ## doctor
 
 ```text
-extent doctor [--url app-url --service service-name] [--prometheus url] [--loki url] [--tempo url] [--grafana url] [--grafana-user user] [--grafana-password pass] [--grafana-token token] [--requests n] [--json] [repo]
+extent doctor [--url app-url] [--service service-name] [--local] [--prometheus url] [--loki url] [--tempo url] [--grafana url] [--grafana-user user] [--grafana-password pass] [--grafana-token token] [--requests n] [--json] [repo]
 ```
 
 Accepts the same flags as `verify` and runs the same checks. The difference is
 the name: output and the JSON `schema` member are `doctor`.
+
+## dashboard
+
+```text
+extent dashboard [--host 127.0.0.1] [--port 4174] [--open=true|false] [repo]
+```
+
+Starts the embedded SvelteKit Control Plane HTTP server for `[repo]` and opens it in your default browser (`--open=false` to keep headless).
 
 ## Exit codes
 
