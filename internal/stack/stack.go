@@ -256,11 +256,26 @@ func preflight(ctx context.Context, r Runner, root string) error {
 	}
 	return nil
 }
+func DownWithOptions(root, customProject string) error {
+	return composeWithProjectAndPreflight(context.Background(), process.Runner{Dir: root}, root, customProject, "down")
+}
+
 func composeWithPreflight(ctx context.Context, r Runner, root string, args ...string) error {
+	return composeWithProjectAndPreflight(ctx, r, root, "", args...)
+}
+
+func composeWithProjectAndPreflight(ctx context.Context, r Runner, root, customProject string, args ...string) error {
 	if err := preflight(ctx, r, root); err != nil {
 		return err
 	}
-	a := append(composeArgs(root, projectName(root)), args...)
+	proj := projectName(root)
+	if customProject != "" {
+		if !validProjectName.MatchString(customProject) {
+			return fmt.Errorf("invalid Compose project name %q", customProject)
+		}
+		proj = customProject
+	}
+	a := append(composeArgs(root, proj), args...)
 	res := r.Run(ctx, "docker", a...)
 	if res.Err != nil {
 		return processFailure("docker compose failed", res)

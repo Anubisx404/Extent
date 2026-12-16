@@ -33,8 +33,14 @@ func newStackStatusFlagSet(o *stackStatusOptions) *flag.FlagSet {
 	return fs
 }
 
-func newStackDownFlagSet() *flag.FlagSet {
-	return flag.NewFlagSet("stack down", flag.ContinueOnError)
+type stackDownOptions struct {
+	ProjectName string
+}
+
+func newStackDownFlagSet(o *stackDownOptions) *flag.FlagSet {
+	fs := flag.NewFlagSet("stack down", flag.ContinueOnError)
+	fs.StringVar(&o.ProjectName, "project-name", "", "explicit deterministic Compose project name")
+	return fs
 }
 
 func runStack(args []string) error {
@@ -69,14 +75,15 @@ func runStack(args []string) error {
 		fmt.Println(stack.GrafanaHint(root))
 		return nil
 	case "down":
-		fs := newStackDownFlagSet()
+		var o stackDownOptions
+		fs := newStackDownFlagSet(&o)
 		if help, err := parseFlags(fs, args[1:]); help || err != nil {
 			return err
 		}
 		if err := validatePositional("stack down", fs.Args(), 1); err != nil {
 			return err
 		}
-		if err := stack.Down(firstArgOrDot(fs.Args())); err != nil {
+		if err := stack.DownWithOptions(firstArgOrDot(fs.Args()), o.ProjectName); err != nil {
 			return unavailableError(err.Error())
 		}
 		return nil

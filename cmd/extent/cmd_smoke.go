@@ -87,6 +87,7 @@ func runSmoke(args []string) error {
 	if strings.TrimSpace(o.URL) == "" {
 		return errors.New("smoke requires --url")
 	}
+	o.Service = resolveRepoService(".", o.Service)
 	if !o.Local && strings.TrimSpace(o.Service) == "" {
 		return usageError("smoke requires --service for target-specific verification")
 	}

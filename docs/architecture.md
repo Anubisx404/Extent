@@ -9,7 +9,7 @@ recorded so it can be previewed and undone.
 Commands run in this order for a typical project:
 
 ```text
-scan -> analyze -> plan -> apply -> instrument -> stack up -> verify -> smoke -> report -> score
+scan -> analyze -> plan -> apply -> instrument -> deps -> stack up -> <start app> -> smoke -> verify -> report -> score
 ```
 
 ```mermaid

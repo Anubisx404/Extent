@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,9 +16,7 @@ import (
 
 type Config struct {
 	PrometheusURL string
-	// ServiceName enables the service-scoped dimensions. Without it those
-	// dimensions are reported as unknown and excluded from the score.
-	ServiceName string
+	ServiceName   string
 	// TempoURL is optional. When set, a correlated log's trace ID is resolved
 	// in Tempo and the result is reported as detail only; it does not change
 	// the score.
@@ -32,6 +31,7 @@ type Config struct {
 type Score struct {
 	Total       int              `json:"total"`
 	Coverage    float64          `json:"coverage"`
+	Complete    bool             `json:"complete"`
 	Summary     string           `json:"summary"`
 	Dimensions  []DimensionScore `json:"dimensions"`
 	Suggestions []string         `json:"suggestions"`
@@ -86,9 +86,6 @@ func Build(config Config) Score {
 		identity,
 		correlation,
 	}
-	// Unknown, unavailable, and other non-measured dimensions are excluded from
-	// both the numerator and the denominator; only measured or missing
-	// dimensions contribute to the total.
 	total := 0
 	scored := 0
 	for _, dimension := range dimensions {
@@ -110,6 +107,7 @@ func Build(config Config) Score {
 	return Score{
 		Total:       total,
 		Coverage:    coverage,
+		Complete:    service != "" && coverage == 1.0,
 		Summary:     fmt.Sprintf("Telemetry Quality Score: %d/100 across %d/%d measured dimensions (unknown and unavailable dimensions are excluded from the score)", total, scored, len(dimensions)),
 		Dimensions:  dimensions,
 		Suggestions: suggestions,
@@ -229,7 +227,11 @@ func promValue(client *http.Client, baseURL, expr string) (float64, error) {
 	if !ok {
 		return 0, nil
 	}
-	return strconv.ParseFloat(raw, 64)
+	val, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0, err
+	}
+	return val, nil
 }
 
 func getJSON(client *http.Client, baseURL, path string, values url.Values, target any) error {
@@ -245,8 +247,6 @@ func getJSON(client *http.Client, baseURL, path string, values url.Values, targe
 	return json.Unmarshal(response.Body, target)
 }
 
-// optionalHostMetrics keeps a stack without the host-metrics profile from
-// losing points: missing exporters are expected there, not a quality gap.
 func optionalHostMetrics(dimension DimensionScore) DimensionScore {
 	if dimension.Status == "missing" {
 		dimension.Status = "unknown"

@@ -1,3 +1,5 @@
 stdout:
 stderr:
 Usage of stack down:
+  -project-name string
+    	explicit deterministic Compose project name

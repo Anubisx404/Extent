@@ -69,6 +69,7 @@ func runBaseline(args []string) error {
 		return usageError("--concurrency must be at least 1")
 	}
 	root := firstArgOrDot(fs.Args())
+	o.Service = resolveRepoService(root, o.Service)
 	if o.Local {
 		if strings.TrimSpace(o.URL) == "" {
 			return usageError("baseline --local requires --url")

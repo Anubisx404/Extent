@@ -100,7 +100,7 @@ extent stack up --wait --timeout 2m $REPO
 ```
 
 **6. Run the app with telemetry settings** in the same shell. From the host, the
-endpoint is `localhost:4318`.
+endpoint is `localhost:4318`. Note: for Python, activate and install dependencies into a virtualenv before running `instrument --apply`; for Node.js ESM (`"type": "module"`), start via `npm start` or load `extent.esm.env` (`NODE_OPTIONS=--import ./extent.instrumentation.mjs`).
 
 ```bash
 export OTEL_SERVICE_NAME=checkout
@@ -134,8 +134,16 @@ extent verify --url http://localhost:8080/health --service checkout --grafana ht
 extent verify --url http://localhost:8080/health --service checkout --grafana http://localhost:3000 $REPO
 ```
 
-**9. Open Grafana** at http://localhost:3000. Log in as user `admin`, with the
-password from `GRAFANA_ADMIN_PASSWORD` in `.env.observability`:
+**9. Open Grafana or the Extent Control Plane**
+
+Launch the built-in Extent web dashboard against your repo:
+
+```bash
+extent dashboard "$REPO"
+```
+
+Or open Grafana at http://localhost:3000. Log in as user `admin`, with the
+password from `GRAFANA_ADMIN_PASSWORD` in `.env.observability`. Note: Container CPU/Memory and Host CPU panels require Linux with the `host-metrics-linux` profile, and full profiles tail-sample fast successful traces at 10% (keeping 100% of errors, slow traces >= 500ms, and `X-Request-ID` requests):
 
 ```bash
 grep GRAFANA_ADMIN_PASSWORD "$REPO/.env.observability"
@@ -162,14 +170,14 @@ If a step fails, see [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Running without Docker
 
-If your project does not use Docker (or you want fast local HTTP smoke/stress benchmarking without starting the LGTM stack), use the `no-docker` profile and `--local` flags:
+If your project does not use Docker (or you want fast client-side HTTP, Layer 2 network/TLS, Layer 7 browser Web Vitals, and Layer 8 Apdex benchmarking without starting the LGTM stack), use the `no-docker` profile and `--local` flags (note `--local` does not test OpenTelemetry SDK export or Collector/Prometheus/Tempo/Loki pipelines):
 
 ```sh
 extent apply --profile no-docker "$REPO"
 extent verify --url http://localhost:8080/health "$REPO"
 extent smoke --local --url http://localhost:8080/health --duration 5s --concurrency 4
 extent baseline --local --soak 5s --url http://localhost:8080/health --concurrency 4 "$REPO"
-extent report --local --soak 5s --url http://localhost:8080/health --concurrency 4 --compare baseline --format html --output report.html "$REPO"
+extent report --local --soak 5s --browser --url http://localhost:8080/health --concurrency 4 --compare baseline --format html --output report.html "$REPO"
 ```
 
 ## Support

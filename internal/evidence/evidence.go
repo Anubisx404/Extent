@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -371,8 +372,19 @@ func detectQueueFindings(spans []SpanEvidence) []QueueFinding {
 	return out
 }
 
+var (
+	sqlUUIDPattern   = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	sqlStringPattern = regexp.MustCompile(`'(?:''|[^'])*'`)
+	sqlNumberPattern = regexp.MustCompile(`\b\d+(?:\.\d+)?\b`)
+	sqlInListPattern = regexp.MustCompile(`(?i)\bin\s*\((?:\s*\?\s*,?)+\)`)
+)
+
 func normalizeStatement(statement string) string {
-	fields := strings.Fields(statement)
+	s := sqlStringPattern.ReplaceAllString(statement, "?")
+	s = sqlUUIDPattern.ReplaceAllString(s, "?")
+	s = sqlNumberPattern.ReplaceAllString(s, "?")
+	s = sqlInListPattern.ReplaceAllString(s, "in (?)")
+	fields := strings.Fields(s)
 	return strings.ToLower(strings.Join(fields, " "))
 }
 
@@ -418,7 +430,7 @@ func getJSON(client *http.Client, baseURL, path string, q url.Values, target any
 
 func queryTempo(client *http.Client, baseURL, service string, window time.Duration) ([]TraceExample, error) {
 	values := url.Values{}
-	values.Set("limit", "5")
+	values.Set("limit", "20")
 	values.Set("q", `{ resource.service.name = `+strconv.Quote(service)+` }`)
 	now := time.Now()
 	values.Set("start", strconv.FormatInt(now.Add(-window).Unix(), 10))
@@ -597,7 +609,7 @@ func prometheusScalar(client *http.Client, baseURL, expr string) (float64, map[s
 		return 0, nil, false, nil
 	}
 	value, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 		return 0, nil, false, err
 	}
 	return value, payload.Data.Result[0].Metric, true, nil
@@ -609,16 +621,11 @@ func querySaturation(client *http.Client, baseURL, service, window string) (*Sat
 
 	rateLimit429, _, found429, err := prometheusScalar(client, baseURL, fmt.Sprintf("sum(increase(http_server_duration_milliseconds_count{service_name=%s, http_status_code=\"429\"}[%s]))", serviceQuote, window))
 	if err != nil || !found429 || rateLimit429 == 0 {
-		fallbackVal, _, fallbackFound, fallbackErr := prometheusScalar(client, baseURL, fmt.Sprintf("sum(rate(http_server_duration_milliseconds_count{service_name=%s, http_status_code=\"429\"}[%s]))", serviceQuote, window))
-		if fallbackErr == nil && fallbackFound && fallbackVal > 0 {
-			rateLimit429 = fallbackVal
-		} else {
-			modernVal, _, modernFound, modernErr := prometheusScalar(client, baseURL, fmt.Sprintf("sum(increase(http_server_request_duration_seconds_count{service_name=%s, http_response_status_code=\"429\"}[%s]))", serviceQuote, window))
-			if modernErr == nil && modernFound && modernVal > 0 {
-				rateLimit429 = modernVal
-			} else if err != nil && fallbackErr != nil && modernErr != nil {
-				errs = append(errs, err.Error())
-			}
+		modernVal, _, modernFound, modernErr := prometheusScalar(client, baseURL, fmt.Sprintf("sum(increase(http_server_request_duration_seconds_count{service_name=%s, http_response_status_code=\"429\"}[%s]))", serviceQuote, window))
+		if modernErr == nil && modernFound && modernVal > 0 {
+			rateLimit429 = modernVal
+		} else if err != nil && modernErr != nil {
+			errs = append(errs, err.Error())
 		}
 	}
 

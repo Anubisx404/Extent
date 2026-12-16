@@ -4,11 +4,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Anubisx404/Extent/internal/buildinfo"
+	"github.com/Anubisx404/Extent/internal/config"
 	"github.com/Anubisx404/Extent/internal/fileops"
 	"github.com/Anubisx404/Extent/recipes"
 )
@@ -168,19 +172,20 @@ var usageLines = []string{
 	"scan [--json] [repo]",
 	"analyze [--json] [--dynamic] [repo]",
 	"plan [--json] [repo]",
-	"apply [--branch name] [--force] [--profile name] [repo]",
+	"apply [--branch name] [--force] [--profile name] [--undo] [--json] [repo]",
 	"instrument [--mode zero-code|bootstrap|deep] [--experimental] [--entrypoint path] [--force] [--dry-run|--apply|--undo] [--show-diff] [--json] [repo]",
 	"deps [--install] [repo]",
 	"smoke --url app-url [--service service-name] [--local] [--method GET] [--timeout 5s] [--prometheus url] [--tempo url] [--loki url] [--requests n] [--duration d] [--concurrency n] [--rate rps] [--json]",
-	"report [--service service-name] [--local] [--last 30m] [--format text|markdown|html|json] [--output path] [--prometheus url] [--loki url] [--tempo url] [--compare baseline|path] [--include-data] [--soak d --url app-url] [--method GET] [--timeout 5s] [--concurrency n] [--rate rps] [--json] [repo]",
+	"report [--service service-name] [--local] [--last 30m] [--format text|markdown|html|json] [--output path] [--prometheus url] [--loki url] [--tempo url] [--compare baseline|path] [--include-data] [--soak d --url app-url] [--browser] [--journey path] [--apdex-t d] [--method GET] [--timeout 5s] [--concurrency n] [--rate rps] [--json] [repo]",
 	"baseline [--service service-name] [--local] [--soak d --url app-url] [--method GET] [--timeout 5s] [--concurrency n] [--rate rps] [--last 30m] [--prometheus url] [--loki url] [--tempo url] [--json] [repo]",
 	"cardinality [--prometheus url] [--json] [repo]",
 	"score [--service service-name] [--prometheus url] [--tempo url] [--loki url] [--json]",
 	"stack up [--wait=true|false] [--timeout 2m] [--project-name name] [repo]",
-	"stack down [repo]",
+	"stack down [--project-name name] [repo]",
 	"stack status [--json] [repo]",
 	"verify [--url app-url] [--service service-name] [--local] [--prometheus url] [--loki url] [--tempo url] [--grafana url] [--grafana-user user] [--grafana-password pass] [--grafana-token token] [--requests n] [--json] [repo]",
 	"doctor [--url app-url] [--service service-name] [--local] [--prometheus url] [--loki url] [--tempo url] [--grafana url] [--grafana-user user] [--grafana-password pass] [--grafana-token token] [--requests n] [--json] [repo]",
+	"dashboard [--host 127.0.0.1] [--port 4174] [--open=true|false] [repo]",
 }
 
 // commandFlagSets maps each usage key (command, or "stack up" style subcommand)
@@ -200,10 +205,11 @@ func commandFlagSets() map[string]func() *flag.FlagSet {
 		"cardinality":  func() *flag.FlagSet { var o cardinalityOptions; return newCardinalityFlagSet(&o) },
 		"score":        func() *flag.FlagSet { var o scoreOptions; return newScoreFlagSet(&o) },
 		"stack up":     func() *flag.FlagSet { var o stackUpOptions; return newStackUpFlagSet(&o) },
-		"stack down":   newStackDownFlagSet,
+		"stack down":   func() *flag.FlagSet { var o stackDownOptions; return newStackDownFlagSet(&o) },
 		"stack status": func() *flag.FlagSet { var o stackStatusOptions; return newStackStatusFlagSet(&o) },
 		"verify":       func() *flag.FlagSet { var o verifyOptions; return newVerifyFlagSet("verify", &o) },
 		"doctor":       func() *flag.FlagSet { var o verifyOptions; return newVerifyFlagSet("doctor", &o) },
+		"dashboard":    func() *flag.FlagSet { var o dashboardOptions; return newDashboardFlagSet(&o) },
 	}
 }
 
@@ -232,6 +238,7 @@ var commands = map[string]func([]string) error{
 	"score":       runScore,
 	"stack":       runStack,
 	"verify":      runVerify,
+	"dashboard":   runDashboard,
 }
 
 func run(args []string) error {
@@ -248,4 +255,38 @@ func run(args []string) error {
 		return usageError(fmt.Sprintf("unknown command %q", args[0]))
 	}
 	return cmd(args[1:])
+}
+
+func resolveRepoService(root, flagService string) string {
+	if strings.TrimSpace(flagService) != "" {
+		return strings.TrimSpace(flagService)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "extent.yaml"))
+	if err != nil {
+		return ""
+	}
+	parsed, err := config.Parse(data)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.Service.Name)
+}
+
+func autoDetectLocalBackend(flagVal string, wasSet bool, root, defaultURL string) string {
+	if wasSet || strings.TrimSpace(flagVal) != "" {
+		return flagVal
+	}
+	if _, err := os.Stat(filepath.Join(root, "docker-compose.observability.yml")); err != nil {
+		return ""
+	}
+	parsed, err := url.Parse(defaultURL)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	conn, err := net.DialTimeout("tcp", parsed.Host, 150*time.Millisecond)
+	if err != nil {
+		return ""
+	}
+	conn.Close()
+	return defaultURL
 }

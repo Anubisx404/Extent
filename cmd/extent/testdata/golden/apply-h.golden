@@ -5,5 +5,9 @@ Usage of apply:
     	create or switch to a git branch before writing files
   -force
     	overwrite generated observability files
+  -json
+    	print JSON output
   -profile string
     	override extent.yaml profile: minimal, full, high-cardinality-safe, low-resource, report-heavy, no-docker
+  -undo
+    	revert files previously written by apply

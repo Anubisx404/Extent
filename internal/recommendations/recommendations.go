@@ -21,6 +21,20 @@ type Input struct {
 	SoakP50MS            float64
 	SoakP95MS            float64
 	SoakP99MS            float64
+	NetworkDNSMS         float64
+	NetworkTLSMS         float64
+	NetworkLossRatio     float64
+	DBBufferHitRatio     float64
+	DBLockWaits          float64
+	CacheHitRatio        float64
+	GCPauseP95MS         float64
+	EventLoopLagMS       float64
+	FrontendLCPMS        float64
+	FrontendINPMS        float64
+	FrontendCLS          float64
+	FrontendTBTMS        float64
+	FrontendHydrationMS  float64
+	ApdexScore           float64
 }
 
 type Result struct {
@@ -114,6 +128,76 @@ func Synthesize(input Input) Result {
 			Title:      "Tail latency amplification (p99/p50 skew)",
 			Evidence:   fmt.Sprintf("p99 latency (%.1f ms) is %.1fx p50 (%.1f ms).", input.SoakP99MS, input.SoakP99MS/input.SoakP50MS, input.SoakP50MS),
 			Suggestion: "Check GC pauses, lock contention, or queueing delays under concurrent load.",
+		})
+	}
+	if input.NetworkLossRatio > 0 || input.NetworkTLSMS >= 150 {
+		items = append(items, Item{
+			Title:      "Network or TLS handshake overhead",
+			Evidence:   fmt.Sprintf("Network probe measured %.1f ms TLS handshake and %.1f%% packet/request loss.", input.NetworkTLSMS, input.NetworkLossRatio*100),
+			Suggestion: "Enable HTTP/2 or HTTP/3 connection reuse, TLS session resumption, and check upstream edge health.",
+		})
+	}
+	if input.DBBufferHitRatio > 0 && input.DBBufferHitRatio < 0.99 {
+		items = append(items, Item{
+			Title:      "Low database buffer cache hit ratio",
+			Evidence:   fmt.Sprintf("Database buffer hit ratio is %.2f%% (target >99%%).", input.DBBufferHitRatio*100),
+			Suggestion: "Increase shared_buffers/RAM or reduce full table scans with covering indexes.",
+		})
+	}
+	if input.DBLockWaits > 0 {
+		items = append(items, Item{
+			Title:      "Database lock contention detected",
+			Evidence:   fmt.Sprintf("%.0f exclusive lock waits observed in the database layer.", input.DBLockWaits),
+			Suggestion: "Shorten transaction scope, acquire row locks in consistent order, and avoid long-running DDL.",
+		})
+	}
+	if input.CacheHitRatio > 0 && input.CacheHitRatio < 0.80 {
+		items = append(items, Item{
+			Title:      "Low cache hit ratio",
+			Evidence:   fmt.Sprintf("Cache hit ratio is %.1f%%, sending excessive reads to primary storage.", input.CacheHitRatio*100),
+			Suggestion: "Review cache key TTLs, warm hot keys on startup, and prevent cache stampedes.",
+		})
+	}
+	if input.EventLoopLagMS >= 50 || input.GCPauseP95MS >= 50 {
+		items = append(items, Item{
+			Title:      "Application runtime stall (GC / event loop lag)",
+			Evidence:   fmt.Sprintf("Observed %.1f ms event loop lag and %.1f ms p95 GC pause.", input.EventLoopLagMS, input.GCPauseP95MS),
+			Suggestion: "Move CPU-heavy parsing or crypto off the main thread/goroutine hot path and reduce short-lived allocations.",
+		})
+	}
+	if input.FrontendLCPMS >= 2500 {
+		items = append(items, Item{
+			Title:      "Largest Contentful Paint (LCP) exceeds 2.5s budget",
+			Evidence:   fmt.Sprintf("Measured browser LCP is %.0f ms (target < 2500 ms).", input.FrontendLCPMS),
+			Suggestion: "Preload hero images/fonts, reduce server TTFB, and inline critical CSS.",
+		})
+	}
+	if input.FrontendINPMS >= 200 {
+		items = append(items, Item{
+			Title:      "Interaction to Next Paint (INP) exceeds 200ms budget",
+			Evidence:   fmt.Sprintf("Measured browser INP is %.0f ms (target < 200 ms).", input.FrontendINPMS),
+			Suggestion: "Break up long synchronous event handlers and defer non-urgent DOM updates.",
+		})
+	}
+	if input.FrontendCLS >= 0.1 {
+		items = append(items, Item{
+			Title:      "Cumulative Layout Shift (CLS) exceeds 0.1 budget",
+			Evidence:   fmt.Sprintf("Measured browser CLS is %.3f (target < 0.1).", input.FrontendCLS),
+			Suggestion: "Reserve explicit width/height dimensions on dynamic banners, images, and async slots.",
+		})
+	}
+	if input.FrontendTBTMS >= 200 || input.FrontendHydrationMS >= 500 {
+		items = append(items, Item{
+			Title:      "Main-thread blocking or slow SSR hydration",
+			Evidence:   fmt.Sprintf("Measured %.0f ms Total Blocking Time and %.0f ms hydration.", input.FrontendTBTMS, input.FrontendHydrationMS),
+			Suggestion: "Code-split large client bundles and defer non-critical third-party scripts.",
+		})
+	}
+	if input.ApdexScore > 0 && input.ApdexScore < 0.70 {
+		items = append(items, Item{
+			Title:      "Low end-to-end Apdex score",
+			Evidence:   fmt.Sprintf("End-to-end Apdex score is %.2f (below 0.70 Fair threshold).", input.ApdexScore),
+			Suggestion: "Inspect the trace waterfall and slowest journey steps to eliminate high-variance tail delays.",
 		})
 	}
 	if len(items) == 0 {

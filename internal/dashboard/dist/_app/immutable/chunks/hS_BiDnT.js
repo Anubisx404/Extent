@@ -1,0 +1,1 @@
+function i(t,e=3){if(!Number.isFinite(t)||t<=1)return 0;const n=Math.log10(t)/e*100;return Math.max(0,Math.min(100,n))}function a(t){return Number.isFinite(t)?`${t.toFixed(1)} ms`:"0.0 ms"}function u(t,e=-.1,n=.5){return!Number.isFinite(t)||n<=e?0:(Math.max(e,Math.min(n,t))-e)/(n-e)*100}export{u as d,a as f,i as l};

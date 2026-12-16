@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,6 +14,9 @@ import (
 
 	"github.com/Anubisx404/Extent/internal/baseline"
 	"github.com/Anubisx404/Extent/internal/evidence"
+	"github.com/Anubisx404/Extent/internal/frontend"
+	"github.com/Anubisx404/Extent/internal/journey"
+	"github.com/Anubisx404/Extent/internal/network"
 	"github.com/Anubisx404/Extent/internal/observability"
 	"github.com/Anubisx404/Extent/internal/recommendations"
 	"github.com/Anubisx404/Extent/internal/smoke"
@@ -33,6 +37,11 @@ type Config struct {
 	Method          string
 	RequestTimeout  time.Duration
 	SkipTelemetry   bool
+	BrowserProbe    bool
+	BrowserPath     string
+	JourneyName     string
+	JourneySteps    []journey.Step
+	ApdexThreshold  time.Duration
 }
 
 type Report struct {
@@ -52,6 +61,7 @@ type Report struct {
 	Warnings           []string               `json:"warnings,omitempty"`
 	Measurements       map[string]Measurement `json:"measurements,omitempty"`
 	SoakResult         *smoke.Report          `json:"soakResult,omitempty"`
+	Layers             *LayerMetrics          `json:"layers,omitempty"`
 }
 
 type Measurement struct {
@@ -116,6 +126,61 @@ func Build(config Config) Report {
 		}
 	}
 
+	var netRes *network.Result
+	if config.TargetURL != "" {
+		nr := network.Probe(context.Background(), network.Config{
+			URL:            config.TargetURL,
+			Method:         config.Method,
+			Samples:        3,
+			RequestTimeout: config.RequestTimeout,
+		})
+		netRes = &nr
+	}
+
+	var frontendRes *frontend.Result
+	if config.BrowserProbe && config.TargetURL != "" {
+		fr := frontend.Probe(context.Background(), frontend.Config{
+			URL:         config.TargetURL,
+			BrowserPath: config.BrowserPath,
+		})
+		frontendRes = &fr
+		if fr.Status != "measured" && fr.Error != "" {
+			warnings = append(warnings, "browser web vitals probe unavailable: "+fr.Error)
+		}
+	}
+
+	apdexThresholdMS := float64(config.ApdexThreshold.Milliseconds())
+	if apdexThresholdMS <= 0 {
+		apdexThresholdMS = 500
+	}
+	var e2eLayer *EndToEndLayer
+	if len(config.JourneySteps) > 0 {
+		jr := journey.Run(context.Background(), journey.Config{
+			Name:           config.JourneyName,
+			Steps:          config.JourneySteps,
+			ApdexThreshold: time.Duration(apdexThresholdMS) * time.Millisecond,
+			RequestTimeout: config.RequestTimeout,
+		})
+		e2eLayer = &EndToEndLayer{
+			Status:            jr.Status,
+			JourneyName:       jr.Name,
+			JourneyDurationMS: jr.TotalDurationMS,
+			TraceID:           jr.TraceID,
+			Steps:             jr.Steps,
+			Waterfall:         jr.Waterfall,
+			Apdex:             jr.Apdex,
+		}
+		if !jr.OK {
+			warnings = append(warnings, "end-to-end journey encountered step failures")
+		}
+	} else if soakRes != nil && len(soakRes.RawLatenciesMS) > 0 {
+		apdex := journey.ComputeApdex(soakRes.RawLatenciesMS, apdexThresholdMS)
+		e2eLayer = &EndToEndLayer{
+			Status: "measured",
+			Apdex:  &apdex,
+		}
+	}
+
 	var report Report
 	if config.SkipTelemetry {
 		path := "/"
@@ -141,7 +206,28 @@ func Build(config Config) Report {
 				summary = fmt.Sprintf("Local HTTP benchmark for %s (%s): %d requests at %.1f RPS (%.2f%% error rate).",
 					config.ServiceName, path, soakRes.TotalRequests, soakRes.RPS, soakErrorRate*100)
 			}
+		} else if frontendRes != nil && frontendRes.Status == "measured" {
+			summary = fmt.Sprintf("Browser Web Vitals for %s (%s): LCP %.0f ms, INP %.0f ms, CLS %.3f, TTFB %.0f ms, TBT %.0f ms.",
+				config.ServiceName, path, frontendRes.LCPMS, frontendRes.INPMS, frontendRes.CLS, frontendRes.TTFBMS, frontendRes.TBTMS)
 		}
+		apiLayer := &APILayer{Status: "missing"}
+		if soakRes != nil {
+			apiLayer.Status = "measured"
+			apiLayer.RPS = soakRes.RPS
+			apiLayer.ErrorRatePct = soakErrorRate * 100
+			if soakRes.Latency != nil {
+				apiLayer.P50MS = soakRes.Latency.P50MS
+				apiLayer.P95MS = soakRes.Latency.P95MS
+				apiLayer.P99MS = soakRes.Latency.P99MS
+			}
+		}
+		layers := &LayerMetrics{
+			NetworkEdge: netRes,
+			APIEndpoint: apiLayer,
+			Frontend:    frontendRes,
+			EndToEnd:    e2eLayer,
+		}
+		attachLayerMeasurements(measurements, layers)
 		report = Report{
 			ServiceName:        config.ServiceName,
 			Summary:            summary,
@@ -150,11 +236,15 @@ func Build(config Config) Report {
 			Warnings:           warnings,
 			Measurements:       measurements,
 			SoakResult:         soakRes,
+			Layers:             layers,
 		}
 	} else {
-		slowest, latencyErr := queryFirst(client, config.PrometheusURL, `topk(1, histogram_quantile(0.95, sum(rate(http_server_duration_milliseconds_bucket{service_name=`+service+`}[`+window+`])) by (le, http_route, route, path)))`)
+		slowest, latencyErr := queryFirst(client, config.PrometheusURL, `topk(1, histogram_quantile(0.95, sum(rate(http_server_duration_milliseconds_bucket{service_name=`+service+`}[`+window+`])) by (le, http_route, route, path, url_path, http_target)) and on(http_route, route, path, url_path, http_target) sum(increase(http_server_duration_milliseconds_count{service_name=`+service+`}[`+window+`])) by (http_route, route, path, url_path, http_target) >= 5)`)
 		if latencyErr == nil && !slowest.Found {
-			modern, modernErr := queryFirst(client, config.PrometheusURL, `topk(1, histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket{service_name=`+service+`}[`+window+`])) by (le, http_route, route, path))) * 1000`)
+			slowest, latencyErr = queryFirst(client, config.PrometheusURL, `topk(1, histogram_quantile(0.95, sum(rate(http_server_duration_milliseconds_bucket{service_name=`+service+`}[`+window+`])) by (le, http_route, route, path, url_path, http_target)))`)
+		}
+		if latencyErr == nil && !slowest.Found {
+			modern, modernErr := queryFirst(client, config.PrometheusURL, `topk(1, histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket{service_name=`+service+`}[`+window+`])) by (le, http_route, route, path, url_path, http_target))) * 1000`)
 			if modernErr == nil && modern.Found {
 				slowest = modern
 			}
@@ -172,7 +262,12 @@ func Build(config Config) Report {
 		if dbErr != nil {
 			warnings = append(warnings, "db latency query failed: "+dbErr.Error())
 		}
-		containerCPU, containerErr := queryFirst(client, config.PrometheusURL, `sum(rate(container_cpu_usage_seconds_total{name!=""}[`+window+`]))`)
+		containerScope := "target"
+		containerCPU, containerErr := queryFirst(client, config.PrometheusURL, `sum(rate(container_cpu_usage_seconds_total{name=~".*`+config.ServiceName+`.*"}[`+window+`]))`)
+		if containerErr == nil && !containerCPU.Found {
+			containerScope = "global"
+			containerCPU, containerErr = queryFirst(client, config.PrometheusURL, `sum(rate(container_cpu_usage_seconds_total{name!=""}[`+window+`]))`)
+		}
 		if containerErr != nil {
 			warnings = append(warnings, "container cpu query failed: "+containerErr.Error())
 		}
@@ -184,13 +279,33 @@ func Build(config Config) Report {
 		if latencyErr == nil && !slowest.Found {
 			warnings = append(warnings, "service HTTP latency metric is missing; expected http_server_duration_milliseconds_bucket for the target service")
 		}
-		path := firstNonEmpty(slowest.Metric["route"], slowest.Metric["path"], slowest.Metric["http_route"])
+		path := firstNonEmpty(slowest.Metric["route"], slowest.Metric["path"], slowest.Metric["http_route"], slowest.Metric["url_path"], slowest.Metric["http_target"])
 		dbShare := 0.0
-		summary := summarize(path, slowest.Value, dbShare, containerCPU.Value, hostCPU.Value)
+		layers := collectLiveLayers(client, config.PrometheusURL, service, window, containerCPU.Value, hostCPU.Value, slowest.Value, db.Value, slowest.Found, db.Found)
+		if netRes != nil {
+			layers.NetworkEdge = netRes
+		} else if promNet := collectPrometheusNetworkEdge(client, config.PrometheusURL, service, window); promNet != nil {
+			layers.NetworkEdge = promNet
+		}
+		if frontendRes != nil {
+			layers.Frontend = frontendRes
+		} else if promFront := collectPrometheusFrontendRUM(client, config.PrometheusURL, service, window); promFront != nil {
+			layers.Frontend = promFront
+		}
+		if e2eLayer != nil {
+			layers.EndToEnd = e2eLayer
+		} else if promE2E := collectPrometheusApdex(client, config.PrometheusURL, service, window, apdexThresholdMS); promE2E != nil {
+			layers.EndToEnd = promE2E
+		}
+		effectiveContainerRatio := containerCPU.Value
+		if layers.Infrastructure != nil && layers.Infrastructure.ContainerCPUUtilPct > 0 {
+			effectiveContainerRatio = layers.Infrastructure.ContainerCPUUtilPct / 100.0
+		}
+		summary := summarize(path, slowest.Value, dbShare, effectiveContainerRatio, hostCPU.Value)
 		measurements := map[string]Measurement{
 			"httpP95":      measurement(slowest, latencyErr, "target", "milliseconds"),
 			"dbP95":        measurement(db, dbErr, "target", "seconds"),
-			"containerCPU": measurement(containerCPU, containerErr, "global", "ratio"),
+			"containerCPU": measurement(containerCPU, containerErr, containerScope, "cores"),
 			"hostCPU":      measurement(hostCPU, hostErr, "global", "ratio"),
 		}
 		if soakRes != nil {
@@ -215,11 +330,25 @@ func Build(config Config) Report {
 			Warnings:           warnings,
 			Measurements:       measurements,
 			SoakResult:         soakRes,
+			Layers:             layers,
 		}
 		if config.IncludeEvidence || config.LokiURL != "" || config.TempoURL != "" {
 			report.Evidence = evidence.Collect(evidence.Config{PrometheusURL: config.PrometheusURL, LokiURL: config.LokiURL, TempoURL: config.TempoURL, Window: config.Window, ServiceName: config.ServiceName})
 			report.Warnings = append(report.Warnings, report.Evidence.Warnings...)
+			traceDBShare := computeDBShare(report.Evidence, 0, 0)
+			if traceDBShare > 0 {
+				report.DBShare = traceDBShare
+				report.Summary = summarize(path, slowest.Value, traceDBShare, containerCPU.Value, hostCPU.Value)
+			}
 		}
+		if report.Layers != nil && report.Layers.DatabaseStorage != nil {
+			report.Layers.DatabaseStorage.DBShare = report.DBShare
+			report.Layers.DatabaseStorage.NPlusOneFindingsCount = repeatedDBPatternCount(report)
+			if report.DBShare > 0 && report.Layers.DatabaseStorage.Status == "missing" {
+				report.Layers.DatabaseStorage.Status = "measured"
+			}
+		}
+		attachLayerMeasurements(report.Measurements, report.Layers)
 	}
 
 	var rateLimit429, dbPoolWaiting, queueLag, memoryGrowth float64
@@ -235,7 +364,7 @@ func Build(config Config) Report {
 		soakP95 = soakRes.Latency.P95MS
 		soakP99 = soakRes.Latency.P99MS
 	}
-	report.Recommendations = recommendations.Synthesize(recommendations.Input{
+	recInput := recommendations.Input{
 		SlowestPath:          report.SlowestPath,
 		DBShare:              report.DBShare,
 		RepeatedDBPatterns:   repeatedDBPatternCount(report),
@@ -250,7 +379,36 @@ func Build(config Config) Report {
 		SoakP50MS:            soakP50,
 		SoakP95MS:            soakP95,
 		SoakP99MS:            soakP99,
-	}).Items
+	}
+	if report.Layers != nil {
+		if report.Layers.NetworkEdge != nil {
+			recInput.NetworkDNSMS = report.Layers.NetworkEdge.DNSLookupMS
+			recInput.NetworkTLSMS = report.Layers.NetworkEdge.TLSHandshakeMS
+			recInput.NetworkLossRatio = report.Layers.NetworkEdge.PacketLossRatio
+		}
+		if report.Layers.DatabaseStorage != nil {
+			recInput.DBBufferHitRatio = report.Layers.DatabaseStorage.BufferHitRatio
+			recInput.DBLockWaits = report.Layers.DatabaseStorage.LockWaits
+		}
+		if report.Layers.CacheMessaging != nil {
+			recInput.CacheHitRatio = report.Layers.CacheMessaging.CacheHitRatio
+		}
+		if report.Layers.ApplicationRuntime != nil {
+			recInput.GCPauseP95MS = report.Layers.ApplicationRuntime.GCPauseP95MS
+			recInput.EventLoopLagMS = report.Layers.ApplicationRuntime.EventLoopLagMS
+		}
+		if report.Layers.Frontend != nil && report.Layers.Frontend.Status == "measured" {
+			recInput.FrontendLCPMS = report.Layers.Frontend.LCPMS
+			recInput.FrontendINPMS = report.Layers.Frontend.INPMS
+			recInput.FrontendCLS = report.Layers.Frontend.CLS
+			recInput.FrontendTBTMS = report.Layers.Frontend.TBTMS
+			recInput.FrontendHydrationMS = report.Layers.Frontend.HydrationMS
+		}
+		if report.Layers.EndToEnd != nil && report.Layers.EndToEnd.Apdex != nil {
+			recInput.ApdexScore = report.Layers.EndToEnd.Apdex.Score
+		}
+	}
+	report.Recommendations = recommendations.Synthesize(recInput).Items
 
 	if config.BaselinePath != "" {
 		if before, err := baseline.Load(config.BaselinePath); err == nil {
@@ -468,7 +626,7 @@ func queryFirst(client *http.Client, baseURL, expr string) (sample, error) {
 		return sample{}, nil
 	}
 	value, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 		return sample{}, err
 	}
 	return sample{Metric: payload.Data.Result[0].Metric, Value: value, Found: true}, nil

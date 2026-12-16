@@ -249,6 +249,32 @@ func RenderMarkdown(report Report, window string) string {
 		b.WriteString("- None observed.\n")
 	}
 
+	if report.Layers != nil {
+		b.WriteString("\n## Full-Stack 8-Layer Performance\n\n")
+		if report.Layers.NetworkEdge != nil && report.Layers.NetworkEdge.Status == "measured" {
+			n := report.Layers.NetworkEdge
+			b.WriteString(fmt.Sprintf("- Network & Edge (`%s`): DNS `%.1f ms`, TCP `%.1f ms`, TLS `%.1f ms`, TTFB `%.1f ms`, Edge Cache Hit `%.1f%%`, Loss `%.1f%%`, Jitter `%.1f ms`.\n",
+				n.Source, n.DNSLookupMS, n.TCPConnectMS, n.TLSHandshakeMS, n.TTFBMS, n.EdgeCacheHitRatio*100, n.PacketLossRatio*100, n.JitterMS))
+		}
+		if report.Layers.Frontend != nil && report.Layers.Frontend.Status == "measured" {
+			f := report.Layers.Frontend
+			b.WriteString("\n### Browser Core Web Vitals (Layer 7)\n\n")
+			b.WriteString("| Metric | Measured | Target | Verdict |\n")
+			b.WriteString("| --- | --- | --- | --- |\n")
+			b.WriteString(fmt.Sprintf("| TTFB | %.1f ms | < 800 ms | %s |\n", f.TTFBMS, f.Budgets["ttfb"]))
+			b.WriteString(fmt.Sprintf("| FCP | %.1f ms | < 1800 ms | %s |\n", f.FCPMS, f.Budgets["fcp"]))
+			b.WriteString(fmt.Sprintf("| LCP | %.1f ms | < 2500 ms | %s |\n", f.LCPMS, f.Budgets["lcp"]))
+			b.WriteString(fmt.Sprintf("| INP | %.1f ms | < 200 ms | %s |\n", f.INPMS, f.Budgets["inp"]))
+			b.WriteString(fmt.Sprintf("| CLS | %.3f | < 0.1 | %s |\n", f.CLS, f.Budgets["cls"]))
+			b.WriteString(fmt.Sprintf("| TBT | %.1f ms (%d long tasks) | < 200 ms | %s |\n", f.TBTMS, f.LongTaskCount, f.Budgets["tbt"]))
+			b.WriteString(fmt.Sprintf("| Hydration Time | %.1f ms (%s) | < 500 ms | %s |\n", f.HydrationMS, f.HydrationSource, f.Budgets["hydration"]))
+		}
+		if report.Layers.EndToEnd != nil && report.Layers.EndToEnd.Apdex != nil {
+			a := report.Layers.EndToEnd.Apdex
+			b.WriteString(fmt.Sprintf("\n- End-to-End Apdex: `%.2f` (%s) at `T = %.0f ms` (%d satisfied, %d tolerating, %d frustrated).\n",
+				a.Score, a.Rating, a.ThresholdMS, a.Satisfied, a.Tolerating, a.Frustrated))
+		}
+	}
 	if report.Comparison != nil {
 		b.WriteString("\n## Before Vs After\n\n")
 		b.WriteString(report.Comparison.Summary + "\n")

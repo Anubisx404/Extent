@@ -32,7 +32,7 @@ var nodeESMDependencyPins = pins.Node.ESM
 
 var nodeESMDependencies = []string{"@opentelemetry/instrumentation"}
 
-var nodeEntrypoints = []string{"server.js", "index.js", "src/server.js", "src/index.js", "server.mjs", "index.mjs", "src/server.mjs", "src/index.mjs", "server.ts", "index.ts", "src/server.ts", "src/index.ts", "src/main.ts"}
+var nodeEntrypoints = []string{"server.js", "index.js", "src/server.js", "src/index.js", "server.mjs", "index.mjs", "src/server.mjs", "src/index.mjs", "server.ts", "index.ts", "src/server.ts", "src/index.ts", "src/main.ts", "instrumentation.ts", "instrumentation.js"}
 
 const nodeESMLoaderFlag = "--import ./extent.instrumentation.mjs"
 
@@ -61,6 +61,17 @@ func nodePlan(root string, opts Options) ([]fileops.Step, error) {
 		return nil, e
 	}
 	esm := isESMTarget(pkg, ep)
+	if isSvelteSPAOnly(pkg, ep) {
+		steps := []fileops.Step{}
+		if old, e := os.ReadFile(filepath.Join(root, "extent.webvitals.js")); e != nil || string(old) != nodeWebVitalsSnippet {
+			a := fileops.Create
+			if e == nil {
+				a = fileops.Update
+			}
+			steps = append(steps, fileops.Step{Path: "extent.webvitals.js", Action: a, Data: []byte(nodeWebVitalsSnippet), Mode: 0644})
+		}
+		return steps, nil
+	}
 	if err := validateNodePins(pkg, esm); err != nil {
 		return nil, err
 	}
@@ -111,7 +122,62 @@ func nodePlan(root string, opts Options) ([]fileops.Step, error) {
 	if ep != "" && !sourceInstrumented && !loadedByFlag {
 		steps = append(steps, fileops.Step{Path: ep, Action: fileops.Update, Data: injectNodePreamble(source, inj), Mode: 0644})
 	}
+	if esm && ep != "" {
+		esmEnv := "NODE_OPTIONS=--import ./extent.instrumentation.mjs\n"
+		if old, e := os.ReadFile(filepath.Join(root, "extent.esm.env")); e != nil || string(old) != esmEnv {
+			a := fileops.Create
+			if e == nil {
+				a = fileops.Update
+			}
+			steps = append(steps, fileops.Step{Path: "extent.esm.env", Action: a, Data: []byte(esmEnv), Mode: 0644})
+		}
+	}
+	if hasFrontendDep(pkg) {
+		if old, e := os.ReadFile(filepath.Join(root, "extent.webvitals.js")); e != nil || string(old) != nodeWebVitalsSnippet {
+			a := fileops.Create
+			if e == nil {
+				a = fileops.Update
+			}
+			steps = append(steps, fileops.Step{Path: "extent.webvitals.js", Action: a, Data: []byte(nodeWebVitalsSnippet), Mode: 0644})
+		}
+	}
 	return steps, nil
+}
+
+func isSvelteSPAOnly(pkg *jsonObject, ep string) bool {
+	if pkg == nil || ep != "" {
+		return false
+	}
+	for _, section := range []string{"dependencies", "devDependencies"} {
+		m := pkg.object(section)
+		if m == nil {
+			continue
+		}
+		_, hasSvelte := m.get("svelte")
+		_, hasKit := m.get("@sveltejs/kit")
+		if hasSvelte || hasKit {
+			return true
+		}
+	}
+	return false
+}
+
+func hasFrontendDep(pkg *jsonObject) bool {
+	if pkg == nil {
+		return false
+	}
+	for _, section := range []string{"dependencies", "devDependencies"} {
+		m := pkg.object(section)
+		if m == nil {
+			continue
+		}
+		for _, dep := range []string{"svelte", "@sveltejs/kit", "next", "react"} {
+			if _, exists := m.get(dep); exists {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func relBootstrapImport(ep, target string) string {
@@ -364,6 +430,24 @@ process.once("SIGTERM", () => void shutdown("SIGTERM"));
 process.once("SIGINT", () => void shutdown("SIGINT"));
 sdk.start();
 
+try {
+  const { metrics } = require("@opentelemetry/api");
+  const { monitorEventLoopDelay } = require("node:perf_hooks");
+  const elHistogram = monitorEventLoopDelay({ resolution: 20 });
+  elHistogram.enable();
+  const runtimeMeter = metrics.getMeter("extent.runtime");
+  const rssGauge = runtimeMeter.createObservableGauge("process_resident_memory_bytes");
+  const heapGauge = runtimeMeter.createObservableGauge("runtime_heap_used_bytes");
+  const elGauge = runtimeMeter.createObservableGauge("nodejs_eventloop_lag_ms");
+  runtimeMeter.addBatchObservableCallback((result) => {
+    const mem = process.memoryUsage();
+    result.observe(rssGauge, mem.rss);
+    result.observe(heapGauge, mem.heapUsed);
+    result.observe(elGauge, elHistogram.percentile(95) / 1e6);
+    elHistogram.reset();
+  }, [rssGauge, heapGauge, elGauge]);
+} catch {}
+
 module.exports = { sdk, shutdown };
 `
 
@@ -440,5 +524,49 @@ process.once("SIGTERM", () => void shutdown("SIGTERM"));
 process.once("SIGINT", () => void shutdown("SIGINT"));
 sdk.start();
 
+import { metrics as _esmMetrics } from "@opentelemetry/api";
+import { monitorEventLoopDelay as _esmMonitorLoop } from "node:perf_hooks";
+try {
+  const _elHist = _esmMonitorLoop({ resolution: 20 });
+  _elHist.enable();
+  const _runtimeMeter = _esmMetrics.getMeter("extent.runtime");
+  const _rssGauge = _runtimeMeter.createObservableGauge("process_resident_memory_bytes");
+  const _heapGauge = _runtimeMeter.createObservableGauge("runtime_heap_used_bytes");
+  const _elGauge = _runtimeMeter.createObservableGauge("nodejs_eventloop_lag_ms");
+  _runtimeMeter.addBatchObservableCallback((result) => {
+    const mem = process.memoryUsage();
+    result.observe(_rssGauge, mem.rss);
+    result.observe(_heapGauge, mem.heapUsed);
+    result.observe(_elGauge, _elHist.percentile(95) / 1e6);
+    _elHist.reset();
+  }, [_rssGauge, _heapGauge, _elGauge]);
+} catch {}
+
 export { sdk, shutdown };
+`
+
+const nodeWebVitalsSnippet = `export function initExtentWebVitals(endpoint = "/api/telemetry/webvitals") {
+  if (typeof window === "undefined" || typeof PerformanceObserver === "undefined") return;
+  const state = { ttfbMs: 0, fcpMs: 0, lcpMs: 0, inpMs: 0, cls: 0, tbtMs: 0, hydrationMs: 0 };
+  const nav = performance.getEntriesByType("navigation")[0];
+  if (nav) state.ttfbMs = Math.max(0, nav.responseStart - nav.startTime);
+  const obs = (type, cb, opts = {}) => {
+    try {
+      const po = new PerformanceObserver((list) => list.getEntries().forEach(cb));
+      po.observe({ type, buffered: true, ...opts });
+    } catch {}
+  };
+  obs("paint", (e) => { if (e.name === "first-contentful-paint") state.fcpMs = e.startTime; });
+  obs("largest-contentful-paint", (e) => { state.lcpMs = e.startTime; });
+  obs("layout-shift", (e) => { if (!e.hadRecentInput) state.cls += e.value; });
+  obs("longtask", (e) => { if (e.duration > 50) state.tbtMs += e.duration - 50; });
+  obs("event", (e) => { if (e.duration > state.inpMs) state.inpMs = e.duration; }, { durationThreshold: 16 });
+  const flush = () => {
+    const mark = performance.getEntriesByName("__extent_hydration_end")[0];
+    if (mark) state.hydrationMs = mark.startTime;
+    navigator.sendBeacon?.(endpoint, JSON.stringify({ url: location.pathname, ...state }));
+  };
+  addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
+  addEventListener("pagehide", flush);
+}
 `

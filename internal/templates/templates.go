@@ -26,7 +26,7 @@ func WriteLGTM(root string, plan planner.Plan, opts WriteOptions) ([]string, err
 	if err != nil {
 		return nil, err
 	}
-	_, err = fileops.Apply(transaction)
+	_, err = fileops.ApplyWithOptions(transaction, fileops.Options{Force: opts.Overwrite})
 	if err != nil {
 		return nil, err
 	}
@@ -265,28 +265,28 @@ const prometheusAlertsYAML = `groups:
   - name: extent.rules
     rules:
       - alert: HighErrorRate
-        expr: sum by (service_name) (rate(http_server_duration_milliseconds_count{http_status_code=~"5.."}[5m])) / sum by (service_name) (rate(http_server_duration_milliseconds_count[5m])) > 0.01
+        expr: (sum by (service_name) (rate(http_server_duration_milliseconds_count{http_status_code=~"5.."}[5m])) / sum by (service_name) (rate(http_server_duration_milliseconds_count[5m])) > 0.01) or (sum by (service_name) (rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m])) / sum by (service_name) (rate(http_server_request_duration_seconds_count[5m])) > 0.01)
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: High HTTP error rate
       - alert: HighP95Latency
-        expr: histogram_quantile(0.95, sum(rate(http_server_duration_milliseconds_bucket[5m])) by (le, http_route)) > 300
+        expr: (histogram_quantile(0.95, sum(rate(http_server_duration_milliseconds_bucket[5m])) by (le, http_route)) > 300) or ((histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket[5m])) by (le, http_route)) * 1000) > 300)
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: High route p95 latency
       - alert: DatabaseSlowQueries
-        expr: histogram_quantile(0.95, sum(rate(db_client_operation_duration_milliseconds_bucket[5m])) by (le, db_system)) > 250
+        expr: (histogram_quantile(0.95, sum(rate(db_client_operation_duration_milliseconds_bucket[5m])) by (le, db_system)) > 250) or ((histogram_quantile(0.95, sum(rate(db_client_operation_duration_seconds_bucket[5m])) by (le, db_system)) * 1000) > 250)
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: Database query latency is high
       - alert: QueueBacklogGrowing
-        expr: increase(queue_depth[10m]) > 100
+        expr: increase(queue_depth[10m]) > 100 or increase(messaging_client_backlog_messages[10m]) > 100
         for: 10m
         labels:
           severity: warning
@@ -355,9 +355,9 @@ datasources:
             value: service_name
         queries:
           - name: Request rate
-            query: sum(rate(http_server_requests_total{service_name="$${__tags.service_name}"}[5m]))
+            query: sum(rate(http_server_requests_total{service_name="$${__tags.service_name}"}[5m])) or sum(rate(http_server_request_duration_seconds_count{service_name="$${__tags.service_name}"}[5m]))
           - name: Request latency
-            query: histogram_quantile(0.95, sum(rate(http_server_duration_milliseconds_bucket{service_name="$${__tags.service_name}"}[5m])) by (le))
+            query: histogram_quantile(0.95, sum(rate(http_server_duration_milliseconds_bucket{service_name="$${__tags.service_name}"}[5m])) by (le)) or (histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket{service_name="$${__tags.service_name}"}[5m])) by (le)) * 1000)
       serviceMap:
         datasourceUid: prometheus
 `
@@ -409,7 +409,7 @@ const dashboardJSON = `{
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "histogram_quantile(0.95, sum(rate(http_server_duration_milliseconds_bucket[5m])) by (le, http_route))"
+          "expr": "histogram_quantile(0.95, sum(rate(http_server_duration_milliseconds_bucket[5m])) by (le, http_route)) or (histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket[5m])) by (le, http_route)) * 1000)"
         }
       ]
     },
@@ -420,7 +420,7 @@ const dashboardJSON = `{
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "histogram_quantile(0.95, sum(rate(db_client_operation_duration_milliseconds_bucket[5m])) by (le, db_system))"
+          "expr": "histogram_quantile(0.95, sum(rate(db_client_operation_duration_milliseconds_bucket[5m])) by (le, db_system)) or (histogram_quantile(0.95, sum(rate(db_client_operation_duration_seconds_bucket[5m])) by (le, db_system)) * 1000)"
         }
       ]
     },

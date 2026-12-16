@@ -446,6 +446,17 @@ func (v *view) overview() {
 	v.slowestPath()
 	v.s("<div class=\"cap-sm\">" + latencyRuler(v.report.Measurements) + "</div>\n")
 	v.w("<p class=\"lede\">%s</p>\n", html.EscapeString(v.report.Summary))
+	if v.report.Layers != nil {
+		if n := v.report.Layers.NetworkEdge; n != nil && n.Status == "measured" {
+			v.w("<p class=\"lede\">Layer 2 Network: DNS %.1f ms · TCP %.1f ms · TLS %.1f ms · TTFB %.1f ms · Jitter %.1f ms</p>\n", n.DNSLookupMS, n.TCPConnectMS, n.TLSHandshakeMS, n.TTFBMS, n.JitterMS)
+		}
+		if f := v.report.Layers.Frontend; f != nil && f.Status == "measured" {
+			v.w("<p class=\"lede\">Layer 7 Web Vitals: TTFB %.0f ms · FCP %.0f ms · LCP %.0f ms · INP %.0f ms · CLS %.3f · TBT %.0f ms · Hydration %.0f ms</p>\n", f.TTFBMS, f.FCPMS, f.LCPMS, f.INPMS, f.CLS, f.TBTMS, f.HydrationMS)
+		}
+		if e := v.report.Layers.EndToEnd; e != nil && e.Apdex != nil {
+			v.w("<p class=\"lede\">Layer 8 Apdex: %.2f (%s, T=%.0f ms)</p>\n", e.Apdex.Score, html.EscapeString(e.Apdex.Rating), e.Apdex.ThresholdMS)
+		}
+	}
 	v.more("measurements", "Measurements")
 	v.s("</article>\n")
 
