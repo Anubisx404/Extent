@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Anubisx404/Extent/internal/localtelemetry"
 )
 
 func TestHandlerServesStaticSPAAndAPIRoutes(t *testing.T) {
@@ -59,5 +61,38 @@ func TestHandlerServesStaticSPAAndAPIRoutes(t *testing.T) {
 	h.ServeHTTP(recMut, reqMut)
 	if recMut.Code != http.StatusBadRequest || !strings.Contains(recMut.Body.String(), "confirmation") {
 		t.Fatalf("expected 400 confirmation gate, got %d %s", recMut.Code, recMut.Body.String())
+	}
+}
+
+func TestHandlerManagesLocalTelemetryLifecycle(t *testing.T) {
+	mgr := localtelemetry.NewManager(localtelemetry.Config{
+		Host:      "127.0.0.1",
+		OTLPPort:  0,
+		PromPort:  0,
+		TempoPort: 0,
+		LokiPort:  0,
+	})
+	h, err := NewHandler(Options{Repo: "../..", BinaryPath: "extent.exe", Telemetry: mgr})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	defer func() { _ = mgr.Stop() }()
+
+	recStart := httptest.NewRecorder()
+	h.ServeHTTP(recStart, httptest.NewRequest(http.MethodPost, "/api/extent/telemetry/start", nil))
+	if recStart.Code != http.StatusOK || !strings.Contains(recStart.Body.String(), `"running":true`) {
+		t.Fatalf("telemetry start failed: code=%d body=%s", recStart.Code, recStart.Body.String())
+	}
+
+	recStatus := httptest.NewRecorder()
+	h.ServeHTTP(recStatus, httptest.NewRequest(http.MethodGet, "/api/extent/telemetry/status", nil))
+	if recStatus.Code != http.StatusOK || !strings.Contains(recStatus.Body.String(), `"running":true`) {
+		t.Fatalf("telemetry status failed: code=%d body=%s", recStatus.Code, recStatus.Body.String())
+	}
+
+	recStop := httptest.NewRecorder()
+	h.ServeHTTP(recStop, httptest.NewRequest(http.MethodPost, "/api/extent/telemetry/stop", nil))
+	if recStop.Code != http.StatusOK || !strings.Contains(recStop.Body.String(), `"running":false`) {
+		t.Fatalf("telemetry stop failed: code=%d body=%s", recStop.Code, recStop.Body.String())
 	}
 }

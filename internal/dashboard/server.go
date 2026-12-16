@@ -23,8 +23,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Anubisx404/Extent/internal/analyzer"
 	"github.com/Anubisx404/Extent/internal/buildinfo"
 	"github.com/Anubisx404/Extent/internal/cardinality"
+	"github.com/Anubisx404/Extent/internal/localtelemetry"
 	"github.com/Anubisx404/Extent/internal/scanner"
 )
 
@@ -34,6 +36,7 @@ type Options struct {
 	Port       int
 	Open       bool
 	BinaryPath string
+	Telemetry  *localtelemetry.Manager
 }
 
 type StatusPayload struct {
@@ -81,6 +84,7 @@ type RunRequest struct {
 	Branch       string   `json:"branch"`
 	Wait         bool     `json:"wait"`
 	ApdexT       string   `json:"apdexT"`
+	Journey      string   `json:"journey"`
 	Prometheus   string   `json:"prometheus"`
 	Tempo        string   `json:"tempo"`
 	Loki         string   `json:"loki"`
@@ -133,6 +137,9 @@ func Serve(ctx context.Context, opts Options) error {
 	if opts.Port <= 0 {
 		opts.Port = 4174
 	}
+	if opts.Telemetry == nil {
+		opts.Telemetry = localtelemetry.NewManager(localtelemetry.DefaultConfig())
+	}
 	handler, err := NewHandler(opts)
 	if err != nil {
 		return err
@@ -154,6 +161,7 @@ func Serve(ctx context.Context, opts Options) error {
 	}
 	go func() {
 		<-ctx.Done()
+		_ = opts.Telemetry.Stop()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
@@ -185,6 +193,10 @@ func NewHandler(opts Options) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	telemetry := opts.Telemetry
+	if telemetry == nil {
+		telemetry = localtelemetry.NewManager(localtelemetry.DefaultConfig())
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/extent/status", func(w http.ResponseWriter, r *http.Request) {
@@ -193,6 +205,38 @@ func NewHandler(opts Options) (http.Handler, error) {
 			return
 		}
 		writeJSON(w, http.StatusOK, buildStatus(bin, absRepo))
+	})
+
+	mux.HandleFunc("/api/extent/telemetry/status", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		writeJSON(w, http.StatusOK, telemetry.Status())
+	})
+
+	mux.HandleFunc("/api/extent/telemetry/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if startErr := telemetry.Start(context.Background()); startErr != nil {
+			writeJSONError(w, http.StatusConflict, startErr.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, telemetry.Status())
+	})
+
+	mux.HandleFunc("/api/extent/telemetry/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if stopErr := telemetry.Stop(); stopErr != nil {
+			writeJSONError(w, http.StatusInternalServerError, stopErr.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, telemetry.Status())
 	})
 
 	mux.HandleFunc("/api/extent/workspace", func(w http.ResponseWriter, r *http.Request) {
@@ -211,12 +255,13 @@ func NewHandler(opts Options) (http.Handler, error) {
 			serviceName = "extent"
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"repoPath":      absRepo,
-			"serviceName":   serviceName,
-			"scan":          scanRes,
-			"cardinality":   cardRes,
-			"collectorYaml": collectorYAML,
-			"extentStatus":  buildStatus(bin, absRepo),
+			"repoPath":       absRepo,
+			"serviceName":    serviceName,
+			"scan":           scanRes,
+			"cardinality":    cardRes,
+			"collectorYaml":  collectorYAML,
+			"extentStatus":   buildStatus(bin, absRepo),
+			"localTelemetry": telemetry.Status(),
 		})
 	})
 
@@ -230,6 +275,7 @@ func NewHandler(opts Options) (http.Handler, error) {
 			writeJSONError(w, http.StatusBadRequest, "Invalid JSON request body.")
 			return
 		}
+		body = applyLocalTelemetryDefaults(body, telemetry.Status())
 		res, err := executeCapability(r.Context(), bin, absRepo, body)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -246,12 +292,90 @@ func NewHandler(opts Options) (http.Handler, error) {
 		var body RunRequest
 		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
 		body.Capability = "report"
+		body = applyLocalTelemetryDefaults(body, telemetry.Status())
 		res, err := executeCapability(r.Context(), bin, absRepo, body)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"result": res})
+	})
+
+	mux.HandleFunc("/api/extent/run-all", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var body RunRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "Invalid JSON request body.")
+			return
+		}
+		baseURL, err := validateHTTPURL(body.URL)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "Run All Endpoints requires a valid Target URL (e.g. http://127.0.0.1:5055/).")
+			return
+		}
+		if strings.TrimSpace(body.Prometheus) == "" && !telemetry.Status().Running {
+			if startErr := telemetry.Start(context.Background()); startErr != nil {
+				writeJSONError(w, http.StatusConflict, "Failed to start local telemetry: "+startErr.Error())
+				return
+			}
+		}
+		telStatus := telemetry.Status()
+		body = applyLocalTelemetryDefaults(body, telStatus)
+		if strings.TrimSpace(body.Service) == "" {
+			body.Service = filepath.Base(absRepo)
+		}
+		if strings.TrimSpace(body.Soak) == "" {
+			body.Soak = "2s"
+		}
+		if body.Concurrency == nil {
+			c := 4
+			body.Concurrency = &c
+		}
+		if strings.TrimSpace(body.Journey) == "" {
+			if _, statErr := os.Stat(filepath.Join(absRepo, "journey.json")); statErr == nil {
+				body.Journey = "journey.json"
+			}
+		}
+
+		analysis, _ := analyzer.Analyze(absRepo)
+		probed := probeDiscoveredEndpoints(r.Context(), baseURL, analysis.Routes)
+		time.Sleep(350 * time.Millisecond)
+
+		var results []CommandResult
+		if analyzeRes, aErr := executeCapability(r.Context(), bin, absRepo, RunRequest{Capability: "analyze"}); aErr == nil {
+			results = append(results, analyzeRes)
+		}
+
+		repReq := body
+		repReq.Capability = "report"
+		repReq.Local = false
+		repReq.Browser = true
+		repRes, rErr := executeCapability(r.Context(), bin, absRepo, repReq)
+		if rErr != nil {
+			writeJSONError(w, http.StatusBadRequest, rErr.Error())
+			return
+		}
+		results = append(results, repRes)
+
+		scoreReq := body
+		scoreReq.Capability = "score"
+		if scoreRes, sErr := executeCapability(r.Context(), bin, absRepo, scoreReq); sErr == nil {
+			results = append(results, scoreRes)
+		}
+
+		if cardRes, cErr := executeCapability(r.Context(), bin, absRepo, RunRequest{Capability: "cardinality"}); cErr == nil {
+			results = append(results, cardRes)
+		}
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":              repRes.OK,
+			"probedEndpoints": probed,
+			"telemetry":       telemetry.Status(),
+			"results":         results,
+		})
 	})
 
 	mux.Handle("/", spaHandler(subFS))
@@ -555,7 +679,7 @@ func buildArgs(capability, repo string, req RunRequest) ([]string, error) {
 			}
 			args = append(args, "--compare", c)
 		}
-		useLocal := req.Local || capability == "report-browser"
+		useLocal := req.Local || (capability == "report-browser" && strings.TrimSpace(req.Prometheus) == "")
 		if useLocal {
 			u, err := validateHTTPURL(req.URL)
 			if err != nil {
@@ -571,6 +695,13 @@ func buildArgs(capability, repo string, req RunRequest) ([]string, error) {
 		}
 		if capability == "report-browser" || req.Browser {
 			args = append(args, "--browser")
+		}
+		if (capability == "report" || capability == "report-browser") && strings.TrimSpace(req.Journey) != "" {
+			jPath, jErr := validateRepoFile(repo, req.Journey)
+			if jErr != nil {
+				return nil, jErr
+			}
+			args = append(args, "--journey", jPath)
 		}
 		if strings.TrimSpace(req.ApdexT) != "" {
 			d, err := validateDuration(req.ApdexT)
@@ -601,6 +732,74 @@ func buildArgs(capability, repo string, req RunRequest) ([]string, error) {
 		return append(args, repo), nil
 	}
 	return nil, fmt.Errorf("unsupported capability %q", capability)
+}
+
+func applyLocalTelemetryDefaults(req RunRequest, st localtelemetry.Status) RunRequest {
+	if !st.Running {
+		return req
+	}
+	if strings.TrimSpace(req.Prometheus) == "" {
+		req.Prometheus = st.PrometheusURL
+	}
+	if strings.TrimSpace(req.Tempo) == "" {
+		req.Tempo = st.TempoURL
+	}
+	if strings.TrimSpace(req.Loki) == "" {
+		req.Loki = st.LokiURL
+	}
+	return req
+}
+
+var routeParamPattern = regexp.MustCompile(`(<[^>]+>|\{[^}]+\}|:[a-zA-Z_][a-zA-Z0-9_]*)`)
+
+func probeDiscoveredEndpoints(ctx context.Context, rawBaseURL string, routes []analyzer.Route) []string {
+	parsed, err := url.Parse(rawBaseURL)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return nil
+	}
+	origin := parsed.Scheme + "://" + parsed.Host
+	seen := map[string]bool{}
+	var targets []string
+	for _, rt := range routes {
+		method := strings.ToUpper(strings.TrimSpace(rt.Method))
+		if method != "" && method != "GET" {
+			continue
+		}
+		concrete := routeParamPattern.ReplaceAllString(strings.TrimSpace(rt.Path), "1")
+		if concrete == "" {
+			concrete = "/"
+		}
+		if !strings.HasPrefix(concrete, "/") {
+			concrete = "/" + concrete
+		}
+		if strings.Contains(concrete, "/analytics/summary") {
+			concrete += "?mode=nplus1"
+		}
+		if !seen[concrete] {
+			seen[concrete] = true
+			targets = append(targets, concrete)
+		}
+	}
+	if len(targets) == 0 {
+		targets = []string{"/"}
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	probed := make([]string, 0, len(targets))
+	for _, pathStr := range targets {
+		fullURL := origin + pathStr
+		for i := 0; i < 3; i++ {
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+			if reqErr != nil {
+				break
+			}
+			resp, doErr := client.Do(req)
+			if doErr == nil {
+				_ = resp.Body.Close()
+			}
+		}
+		probed = append(probed, "GET "+pathStr)
+	}
+	return probed
 }
 
 func appendTelemetry(args []string, req RunRequest, includeTempoLoki bool) ([]string, error) {
@@ -636,6 +835,27 @@ func validateService(raw string) (string, error) {
 		return "", errors.New("Invalid service name.")
 	}
 	return trimmed, nil
+}
+
+func validateRepoFile(repo, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || filepath.IsAbs(trimmed) {
+		return "", errors.New("Journey file must be a relative path inside the target repository.")
+	}
+	absRepo, err := filepath.Abs(repo)
+	if err != nil {
+		return "", err
+	}
+	joined := filepath.Clean(filepath.Join(absRepo, trimmed))
+	rel, err := filepath.Rel(absRepo, joined)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", errors.New("Journey file path escapes target repository.")
+	}
+	info, err := os.Stat(joined)
+	if err != nil || info.IsDir() {
+		return "", fmt.Errorf("Journey file %q not found in repository.", trimmed)
+	}
+	return joined, nil
 }
 
 func validateDuration(raw string) (string, error) {
